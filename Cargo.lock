@@ -911,7 +911,9 @@ name = "mnemosyne-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "dotenvy",
+ "http-body-util",
  "mnemosyne-core",
  "mnemosyne-protocol",
  "serde",
@@ -920,8 +922,10 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
