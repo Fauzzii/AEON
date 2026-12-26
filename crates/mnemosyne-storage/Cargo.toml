@@ -1,0 +1,16 @@
+[package]
+name = "mnemosyne-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mnemosyne-core = { path = "../mnemosyne-core" }
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
