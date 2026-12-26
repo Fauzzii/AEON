@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 mnemosyne-core = { path = "../mnemosyne-core" }
+mnemosyne-protocol = { path = "../mnemosyne-protocol" }
 serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true

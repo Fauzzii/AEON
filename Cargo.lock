@@ -935,6 +935,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "mnemosyne-core",
+ "mnemosyne-protocol",
  "serde_json",
  "sqlx",
  "tempfile",
