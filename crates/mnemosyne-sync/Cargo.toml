@@ -1,0 +1,23 @@
+[package]
+name = "mnemosyne-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mnemosyne-core = { path = "../mnemosyne-core" }
+mnemosyne-protocol = { path = "../mnemosyne-protocol" }
+mnemosyne-storage = { path = "../mnemosyne-storage" }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+dotenvy.workspace = true
+http-body-util = "0.1"
+mnemosyne-server = { path = "../mnemosyne-server" }
+serde_json.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+uuid.workspace = true

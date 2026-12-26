@@ -945,6 +945,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mnemosyne-sync"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dotenvy",
+ "http-body-util",
+ "mnemosyne-core",
+ "mnemosyne-protocol",
+ "mnemosyne-server",
+ "mnemosyne-storage",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
