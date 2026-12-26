@@ -81,10 +81,12 @@ MNEMOSYNE/
 └── crates/
     ├── mnemosyne-core/         # Pure domain types, operation envelope, invariants
     ├── mnemosyne-protocol/     # Push/pull schemas, versioning, error taxonomy
-    └── mnemosyne-storage/      # Local SQLite store, migrations, atomic outbox
+    ├── mnemosyne-storage/      # Local SQLite store, migrations, atomic outbox & cursor
+    ├── mnemosyne-server/       # Axum HTTP API, PostgreSQL migrations, auth, idempotency
+    └── mnemosyne-sync/         # Push/pull sync engine, backoff, fault-injection tests
 ```
 
-Planned crates for subsequent milestones: `mnemosyne-conflict`, `mnemosyne-sync`, `mnemosyne-server`, and the Node.js TypeScript SDK (`sdk/`).
+Planned packages for Milestone 5: Node.js TypeScript SDK (`sdk/`), two-client inventory demo (`examples/inventory/`), and GitHub Actions CI.
 
 ## Prerequisites
 
@@ -151,6 +153,11 @@ cargo check --workspace
 cargo test -p mnemosyne-core
 cargo test -p mnemosyne-protocol
 cargo test -p mnemosyne-storage
+cargo test -p mnemosyne-server
+cargo test -p mnemosyne-sync
+
+# Start the local sync server (requires PostgreSQL running)
+cargo run -p mnemosyne-server
 
 # Format code
 cargo fmt --all
@@ -202,8 +209,8 @@ Once the server and TypeScript SDK milestones land, clients will interact with M
 - [x] **Milestone 0:** Workspace initialization, local PostgreSQL setup, and v0.1 architectural decisions
 - [x] **Milestone 1:** `mnemosyne-core` and `mnemosyne-protocol` domain types, serialization, and unit tests
 - [x] **Milestone 2:** Local SQLite storage, migrations, atomic mutation + outbox, and crash-recovery tests
-- [ ] **Milestone 3:** Axum server, PostgreSQL migrations, project auth, and transactional idempotent push
-- [ ] **Milestone 4:** Ordered change feed, opaque cursor pull, backoff/retry, and fault-injection suite
+- [x] **Milestone 3:** Axum server, PostgreSQL migrations, project auth, and transactional idempotent push
+- [x] **Milestone 4:** Ordered change feed, opaque cursor pull, backoff/retry, and fault-injection suite
 - [ ] **Milestone 5:** Node.js TypeScript SDK, two-client offline inventory demo, CI, and self-hosting hardening
 
 ## Security and Reliability
