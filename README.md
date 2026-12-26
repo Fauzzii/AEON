@@ -80,10 +80,11 @@ MNEMOSYNE/
 ├── assets/                     # Visual assets for documentation
 └── crates/
     ├── mnemosyne-core/         # Pure domain types, operation envelope, invariants
-    └── mnemosyne-protocol/     # Push/pull schemas, versioning, error taxonomy
+    ├── mnemosyne-protocol/     # Push/pull schemas, versioning, error taxonomy
+    └── mnemosyne-storage/      # Local SQLite store, migrations, atomic outbox
 ```
 
-Planned crates for subsequent milestones: `mnemosyne-storage`, `mnemosyne-conflict`, `mnemosyne-sync`, `mnemosyne-server`, and the Node.js TypeScript SDK (`sdk/`).
+Planned crates for subsequent milestones: `mnemosyne-conflict`, `mnemosyne-sync`, `mnemosyne-server`, and the Node.js TypeScript SDK (`sdk/`).
 
 ## Prerequisites
 
@@ -149,6 +150,7 @@ cargo check --workspace
 # Run tests for a specific crate
 cargo test -p mnemosyne-core
 cargo test -p mnemosyne-protocol
+cargo test -p mnemosyne-storage
 
 # Format code
 cargo fmt --all
@@ -198,11 +200,11 @@ Once the server and TypeScript SDK milestones land, clients will interact with M
 ## Roadmap
 
 - [x] **Milestone 0:** Workspace initialization, local PostgreSQL setup, and v0.1 architectural decisions
-- [ ] **Milestone 1:** `mnemosyne-core` and `mnemosyne-protocol` domain types, serialization, and CI
-- [ ] **Milestone 2:** Local SQLite storage, migrations, atomic mutation + outbox, and crash-recovery tests
+- [x] **Milestone 1:** `mnemosyne-core` and `mnemosyne-protocol` domain types, serialization, and unit tests
+- [x] **Milestone 2:** Local SQLite storage, migrations, atomic mutation + outbox, and crash-recovery tests
 - [ ] **Milestone 3:** Axum server, PostgreSQL migrations, project auth, and transactional idempotent push
 - [ ] **Milestone 4:** Ordered change feed, opaque cursor pull, backoff/retry, and fault-injection suite
-- [ ] **Milestone 5:** Node.js TypeScript SDK, two-client offline inventory demo, and self-hosting hardening
+- [ ] **Milestone 5:** Node.js TypeScript SDK, two-client offline inventory demo, CI, and self-hosting hardening
 
 ## Security and Reliability
 
