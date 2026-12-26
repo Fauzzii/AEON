@@ -3,18 +3,18 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-v0.1--dev-teal?style=flat-square" alt="Status: v0.1-dev" />
+  <img src="https://img.shields.io/badge/release-v0.1.0-teal?style=flat-square" alt="Release: v0.1.0" />
   <img src="https://img.shields.io/badge/rust-edition%202024-orange?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/server%20db-PostgreSQL%2016-336791?style=flat-square" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/client%20db-SQLite-003B57?style=flat-square" alt="SQLite" />
-  <img src="https://img.shields.io/badge/sdk-TypeScript%20(planned)-3178C6?style=flat-square" alt="TypeScript SDK" />
+  <img src="https://img.shields.io/badge/sdk-TypeScript%20(Node.js)-3178C6?style=flat-square" alt="TypeScript SDK" />
 </p>
 
 ---
 
 **MNEMOSYNE** is an open-source, self-hostable local-first synchronization engine built in Rust. It provides the core infrastructure for applications that must continue reading and writing data offline and synchronize safely when connectivity returns—without silently losing or duplicating changes.
 
-> **Project Status:** Active early development (`v0.1.0-dev`). Capabilities listed in the roadmap are only considered complete once backed by code, automated tests, and release notes.
+> **Project Status:** `v0.1.0` vertical slice complete — Rust sync engine, Axum/PostgreSQL server, local SQLite outbox/cursor durability, Node.js TypeScript SDK, two-client offline inventory demo, Dockerfile, and CI.
 
 ## Table of Contents
 
@@ -25,7 +25,7 @@
 - [Prerequisites](#prerequisites)
 - [Local Setup](#local-setup)
 - [Usage and Development Workflow](#usage-and-development-workflow)
-- [Sync Model (v0.1 Target)](#sync-model-v01-target)
+- [Sync Protocol (v0.1)](#sync-protocol-v01)
 - [Roadmap](#roadmap)
 - [Security and Reliability](#security-and-reliability)
 - [Contributing](#contributing)
@@ -75,18 +75,21 @@ MNEMOSYNE handles these concerns as reusable infrastructure: the application wri
 ```text
 MNEMOSYNE/
 ├── Cargo.toml                  # Rust workspace manifest
-├── docker-compose.yml          # Local PostgreSQL service with healthcheck
+├── Dockerfile                  # Multi-stage release image for mnemosyne-server
+├── docker-compose.yml          # Self-hosted PostgreSQL + mnemosyne-server stack
 ├── .env.example                # Environment variable template
+├── .github/workflows/ci.yml    # Automated Rust and TypeScript SDK CI pipeline
 ├── assets/                     # Visual assets for documentation
-└── crates/
-    ├── mnemosyne-core/         # Pure domain types, operation envelope, invariants
-    ├── mnemosyne-protocol/     # Push/pull schemas, versioning, error taxonomy
-    ├── mnemosyne-storage/      # Local SQLite store, migrations, atomic outbox & cursor
-    ├── mnemosyne-server/       # Axum HTTP API, PostgreSQL migrations, auth, idempotency
-    └── mnemosyne-sync/         # Push/pull sync engine, backoff, fault-injection tests
+├── crates/
+│   ├── mnemosyne-core/         # Pure domain types, operation envelope, invariants
+│   ├── mnemosyne-protocol/     # Push/pull schemas, versioning, error taxonomy
+│   ├── mnemosyne-storage/      # Rust client SQLite store, migrations, atomic outbox & cursor
+│   ├── mnemosyne-server/       # Axum HTTP API, PostgreSQL migrations, auth, idempotency
+│   └── mnemosyne-sync/         # Rust sync engine, backoff, fault-injection tests
+├── sdk/                        # Standalone Node.js TypeScript client SDK (node:sqlite)
+└── examples/
+    └── inventory/              # Two-client offline inventory and conflict demo
 ```
-
-Planned packages for Milestone 5: Node.js TypeScript SDK (`sdk/`), two-client inventory demo (`examples/inventory/`), and GitHub Actions CI.
 
 ## Prerequisites
 
@@ -112,7 +115,7 @@ docker compose version
 1. **Clone the repository**
 
    ```bash
-   git clone <repository-url>
+   git clone https://github.com/Fauzzii/MNEMOSYNE.git
    cd MNEMOSYNE
    ```
 
@@ -124,11 +127,19 @@ docker compose version
 
    Adjust credentials in `.env` if needed. Never commit `.env` to version control.
 
-3. **Start PostgreSQL via Docker Compose**
+3. **Start infrastructure via Docker Compose**
+
+   For local Rust development (PostgreSQL only):
 
    ```bash
    docker compose up -d postgres
    docker compose ps
+   ```
+
+   Or to self-host the complete stack (PostgreSQL + `mnemosyne-server`):
+
+   ```bash
+   docker compose up -d --build
    ```
 
    Wait until the `postgres` container reports `healthy`.
@@ -142,6 +153,53 @@ docker compose version
    ```
 
 ## Usage and Development Workflow
+
+### Quickstart: Run the Two-Client Offline Demo
+
+1. Start PostgreSQL and the sync server (or run `docker compose up -d --build`):
+
+   ```bash
+   docker compose up -d postgres
+   cargo run -p mnemosyne-server
+   ```
+
+2. In a second terminal, build the TypeScript SDK and register a demo project token in PostgreSQL:
+
+   ```bash
+   pnpm --dir sdk install && pnpm --dir sdk build
+
+   TOKEN_HASH=$(printf 'demo_secret_token' | sha256sum | cut -d' ' -f1)
+   docker compose exec postgres psql -U mnemosyne -d mnemosyne -c \
+     "INSERT INTO projects (project_id, name, api_token_hash) VALUES ('proj_inventory_demo', 'Inventory Demo', '$TOKEN_HASH') ON CONFLICT DO NOTHING;"
+   ```
+
+3. Run the two-client inventory demo (offline writes, sync, convergence, and `STALE_BASE_VERSION` conflict detection):
+
+   ```bash
+   node examples/inventory/demo.mjs
+   ```
+
+### TypeScript SDK Example
+
+```ts
+import { MnemosyneClient } from "@mnemosyne/sdk";
+
+const client = new MnemosyneClient({
+  dbPath: "./local.db",
+  serverUrl: "http://127.0.0.1:8080",
+  projectId: "proj_inventory_demo",
+  deviceId: "device_warehouse",
+  token: "demo_secret_token",
+});
+
+// Writes commit atomically to local SQLite + outbox (works offline)
+client.create("inventory_items", "item_laptop", { name: "ThinkPad X1", quantity: 10 });
+client.update("inventory_items", "item_laptop", { quantity: 7 });
+
+// Push pending operations and pull remote changes when online
+const report = await client.sync();
+console.log(report);
+```
 
 ### Common Commands
 
@@ -159,6 +217,12 @@ cargo test -p mnemosyne-sync
 # Start the local sync server (requires PostgreSQL running)
 cargo run -p mnemosyne-server
 
+# Build and test the Node.js TypeScript SDK
+pnpm --dir sdk test
+
+# Run the two-client offline inventory demo (with server running)
+node examples/inventory/demo.mjs
+
 # Format code
 cargo fmt --all
 
@@ -173,9 +237,9 @@ docker compose down
 - Use `.env.example` strictly for non-sensitive placeholders.
 - Keep `mnemosyne-core` free of transport (Axum) and database driver (SQLx) dependencies.
 
-## Sync Model (v0.1 Target)
+## Sync Protocol (v0.1)
 
-Once the server and TypeScript SDK milestones land, clients will interact with MNEMOSYNE through a versioned HTTP push/pull contract using a collection + JSON document model:
+Clients interact with MNEMOSYNE through a versioned HTTP push/pull contract using a collection + JSON document model:
 
 **Push request (`POST /v1/sync/push`):**
 
@@ -206,12 +270,15 @@ Once the server and TypeScript SDK milestones land, clients will interact with M
 
 ## Roadmap
 
-- [x] **Milestone 0:** Workspace initialization, local PostgreSQL setup, and v0.1 architectural decisions
-- [x] **Milestone 1:** `mnemosyne-core` and `mnemosyne-protocol` domain types, serialization, and unit tests
-- [x] **Milestone 2:** Local SQLite storage, migrations, atomic mutation + outbox, and crash-recovery tests
-- [x] **Milestone 3:** Axum server, PostgreSQL migrations, project auth, and transactional idempotent push
-- [x] **Milestone 4:** Ordered change feed, opaque cursor pull, backoff/retry, and fault-injection suite
-- [ ] **Milestone 5:** Node.js TypeScript SDK, two-client offline inventory demo, CI, and self-hosting hardening
+`v0.1.0` delivers the complete core vertical slice (Rust sync engine, Axum/PostgreSQL server, durable SQLite outbox and cursor, Node.js TypeScript SDK, two-client inventory demo, Docker setup, and CI).
+
+Planned focus areas for `v0.2.0`:
+
+- **Operator CLI (`mnemosyne-cli`):** project and API token provisioning, migration helpers, and backup/restore commands.
+- **Native Rust HTTP transport:** production `reqwest`-based `SyncTransport` implementation in `mnemosyne-sync`.
+- **Low-latency sync hints:** optional WebSocket notifications backed by the durable pull feed.
+- **Expanded conflict policies & browser support:** configurable conflict resolvers (`mnemosyne-conflict`) and a browser-compatible SDK adapter (SQLite WASM / IndexedDB).
+- **Studio dashboard:** lightweight operational UI for inspecting devices, pending queues, and conflicts.
 
 ## Security and Reliability
 
