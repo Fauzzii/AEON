@@ -14,5 +14,18 @@ services:
       timeout: 5s
       retries: 5
 
+  server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-mnemosyne}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-mnemosyne}
+      BIND_ADDR: 0.0.0.0:8080
+      RUST_LOG: info
+    ports:
+      - "8080:8080"
+
 volumes:
   mnemosyne_pgdata:
