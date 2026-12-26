@@ -27,7 +27,7 @@ impl LocalStore {
             .connect_with(options)
             .await?;
 
-        sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
 
         Ok(Self { pool })
     }
