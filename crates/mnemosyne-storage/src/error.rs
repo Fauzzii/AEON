@@ -25,4 +25,7 @@ pub enum StorageError {
         collection: String,
         record_id: String,
     },
+
+    #[error("corrupt stored data: {0}")]
+    CorruptData(String),
 }

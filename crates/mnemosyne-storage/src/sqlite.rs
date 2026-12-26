@@ -50,7 +50,9 @@ mod tests {
     #[tokio::test]
     async fn opens_with_wal_and_creates_initial_tables() {
         let tmp = NamedTempFile::new().expect("create temp db file");
-        let store = LocalStore::open(tmp.path()).await.expect("open local store");
+        let store = LocalStore::open(tmp.path())
+            .await
+            .expect("open local store");
 
         let mode: (String,) = sqlx::query_as("PRAGMA journal_mode;")
             .fetch_one(store.pool())

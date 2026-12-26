@@ -9,6 +9,7 @@ mnemosyne-core = { path = "../mnemosyne-core" }
 serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
+uuid.workspace = true
 sqlx.workspace = true
 
 [dev-dependencies]
