@@ -912,7 +912,11 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "dotenvy",
+ "mnemosyne-core",
+ "mnemosyne-protocol",
  "serde",
+ "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",

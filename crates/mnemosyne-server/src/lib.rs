@@ -1,11 +1,13 @@
+pub mod auth;
 pub mod config;
 pub mod error;
+pub mod push;
 
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -39,6 +41,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .route("/v1/sync/push", post(push::push_handler))
         .with_state(state)
 }
 
