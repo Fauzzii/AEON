@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod pull;
 pub mod push;
 
 use std::time::Duration;
@@ -42,6 +43,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/v1/sync/push", post(push::push_handler))
+        .route("/v1/sync/pull", get(pull::pull_handler))
         .with_state(state)
 }
 
