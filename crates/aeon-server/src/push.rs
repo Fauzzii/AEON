@@ -158,7 +158,31 @@ async fn process_single_operation(
         &op.mutation,
     ) {
         ConflictDecision::Conflict { current_version } => {
-            tx.rollback().await?;
+            let server_data = current
+                .as_ref()
+                .map(|(_, SqlxJson(data), _)| data.clone())
+                .unwrap_or_else(|| json!({}));
+            let client_mutation = serde_json::to_value(&op.mutation).unwrap_or(Value::Null);
+
+            sqlx::query(
+                "INSERT INTO conflict_events (
+                    project_id, device_id, operation_id, collection, record_id,
+                    base_version, server_version, client_mutation, server_data
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            )
+            .bind(auth_project_id.as_str())
+            .bind(op.device_id.as_str())
+            .bind(&op_id_str)
+            .bind(op.collection.as_str())
+            .bind(op.record_id.as_str())
+            .bind(op.base_version as i64)
+            .bind(current_version as i64)
+            .bind(SqlxJson(&client_mutation))
+            .bind(SqlxJson(&server_data))
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
             return Ok(OperationOutcome::Conflict {
                 operation_id: op.operation_id,
                 code: ErrorCode::StaleBaseVersion,

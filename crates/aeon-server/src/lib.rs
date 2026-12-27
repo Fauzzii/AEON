@@ -54,6 +54,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/admin/overview", get(admin::overview_handler))
         .route("/v1/admin/projects", get(admin::projects_handler))
         .route("/v1/admin/changes", get(admin::changes_handler))
+        .route("/v1/admin/conflicts", get(admin::conflicts_handler))
+        .route(
+            "/v1/admin/conflicts/{conflict_id}/resolve",
+            post(admin::resolve_conflict_handler),
+        )
         .layer(Extension(notifier))
         .layer(CorsLayer::permissive())
         .with_state(state)

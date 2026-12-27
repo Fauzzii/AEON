@@ -1,15 +1,24 @@
-use axum::Extension;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::response::IntoResponse;
-use serde::Serialize;
+use axum::extract::{Query, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::auth::AuthenticatedProject;
+use crate::AppState;
+use crate::auth::{ApiError, authenticate_token};
 
 #[derive(Debug, Clone)]
 pub struct ChangeHint {
     pub project_id: String,
     pub server_sequence: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WsQuery {
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -21,12 +30,28 @@ struct WsNotification {
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
-    auth: AuthenticatedProject,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WsQuery>,
     Extension(notifier): Extension<broadcast::Sender<ChangeHint>>,
-) -> impl IntoResponse {
+) -> Result<Response, (StatusCode, Json<ApiError>)> {
+    let header_token = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+
+    let raw_token = header_token
+        .or_else(|| query.token.as_deref().map(str::trim))
+        .unwrap_or("");
+
+    let auth = authenticate_token(&state.pool, raw_token).await?;
     let project_id = auth.project_id.to_string();
     let rx = notifier.subscribe();
-    ws.on_upgrade(move |socket| handle_socket(socket, project_id, rx))
+    Ok(ws
+        .on_upgrade(move |socket| handle_socket(socket, project_id, rx))
+        .into_response())
 }
 
 async fn handle_socket(

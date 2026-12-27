@@ -33,6 +33,61 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         })
 }
 
+pub async fn authenticate_token(
+    pool: &sqlx::PgPool,
+    token: &str,
+) -> Result<AuthenticatedProject, (StatusCode, Json<ApiError>)> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ApiError {
+                code: ErrorCode::Unauthenticated,
+                message: "expected non-empty Bearer token".to_owned(),
+            }),
+        ));
+    }
+
+    let token_hash = sha256_hex(token.as_bytes());
+
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT project_id FROM projects WHERE api_token_hash = $1")
+            .bind(&token_hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(ApiError {
+                        code: ErrorCode::TemporaryUnavailable,
+                        message: "failed to verify credentials".to_owned(),
+                    }),
+                )
+            })?;
+
+    let Some((project_id_str,)) = row else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ApiError {
+                code: ErrorCode::Unauthenticated,
+                message: "invalid credentials".to_owned(),
+            }),
+        ));
+    };
+
+    let project_id = ProjectId::new(project_id_str).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: ErrorCode::TemporaryUnavailable,
+                message: "stored project id is invalid".to_owned(),
+            }),
+        )
+    })?;
+
+    Ok(AuthenticatedProject { project_id })
+}
+
 impl FromRequestParts<AppState> for AuthenticatedProject {
     type Rejection = (StatusCode, Json<ApiError>);
 
@@ -68,43 +123,6 @@ impl FromRequestParts<AppState> for AuthenticatedProject {
                 )
             })?;
 
-        let token_hash = sha256_hex(token.as_bytes());
-
-        let row: Option<(String,)> =
-            sqlx::query_as("SELECT project_id FROM projects WHERE api_token_hash = $1")
-                .bind(&token_hash)
-                .fetch_optional(&state.pool)
-                .await
-                .map_err(|_| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(ApiError {
-                            code: ErrorCode::TemporaryUnavailable,
-                            message: "failed to verify credentials".to_owned(),
-                        }),
-                    )
-                })?;
-
-        let Some((project_id_str,)) = row else {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(ApiError {
-                    code: ErrorCode::Unauthenticated,
-                    message: "invalid credentials".to_owned(),
-                }),
-            ));
-        };
-
-        let project_id = ProjectId::new(project_id_str).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiError {
-                    code: ErrorCode::TemporaryUnavailable,
-                    message: "stored project id is invalid".to_owned(),
-                }),
-            )
-        })?;
-
-        Ok(Self { project_id })
+        authenticate_token(&state.pool, token).await
     }
 }
