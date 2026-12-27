@@ -331,3 +331,118 @@ test("Node and Browser SDKs recover cleanly and allow new edits after a conflict
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test("invalid IDs are rejected upfront and pre-existing bad outbox entries never block valid operations", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aeon-bad-id-"));
+    const originalFetch = globalThis.fetch;
+    const pushedRecordIds: string[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/v1/sync/push")) {
+            const body = JSON.parse(String(init?.body)) as {
+                operations: Array<{ operation_id: string; record_id: string }>;
+            };
+            for (const op of body.operations) {
+                pushedRecordIds.push(op.record_id);
+            }
+            return new Response(
+                JSON.stringify({
+                    protocol_version: "0.1",
+                    outcomes: body.operations.map((op, i) => ({
+                        status: "accepted",
+                        operation_id: op.operation_id,
+                        server_sequence: i + 1,
+                        result_version: 1,
+                    })),
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+            );
+        }
+        return new Response(
+            JSON.stringify({
+                protocol_version: "0.1",
+                changes: [],
+                next_cursor: "c1",
+                has_more: false,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+        );
+    }) as typeof fetch;
+
+    try {
+        const tooLong = "x".repeat(257);
+
+        // 1. Upfront rejection on Node AeonClient
+        assert.throws(
+            () =>
+                new AeonClient({
+                    dbPath: join(dir, "bad.db"),
+                    serverUrl: "http://127.0.0.1:8080",
+                    projectId: "proj_1",
+                    deviceId: " spaced ",
+                    token: "tok",
+                }),
+            /Invalid deviceId/,
+        );
+
+        const nodeClient = new AeonClient({
+            dbPath: join(dir, "ok.db"),
+            serverUrl: "http://127.0.0.1:8080",
+            projectId: "proj_1",
+            deviceId: "dev_1",
+            token: "tok",
+        });
+        assert.throws(() => nodeClient.create("items", tooLong, { a: 1 }), /Invalid recordId/);
+        assert.throws(() => nodeClient.create(" bad ", "id_1", { a: 1 }), /Invalid collection/);
+        nodeClient.close();
+
+        // 2. Pre-existing bad outbox entry in Browser storage must be quarantined, not block valid ops
+        const mem = new MemoryStorageAdapter();
+        await mem.applyLocalWrite(
+            {
+                collection: "items",
+                recordId: tooLong,
+                version: 0,
+                data: { bad: true },
+                deletedAt: null,
+                updatedAt: new Date().toISOString(),
+            },
+            {
+                operationId: "0194f2b0-7d1a-7a20-9e3b-7e8f1d4b2a99",
+                projectId: "proj_1",
+                deviceId: "dev_b",
+                collection: "items",
+                recordId: tooLong,
+                mutation: { type: "create", data: { bad: true } },
+                baseVersion: 0,
+                schemaVersion: 1,
+                status: "pending",
+                createdAt: new Date().toISOString(),
+            },
+        );
+
+        const browserClient = new AeonBrowserClient({
+            serverUrl: "http://127.0.0.1:8080",
+            projectId: "proj_1",
+            deviceId: "dev_b",
+            token: "tok",
+            storage: mem,
+        });
+        await assert.rejects(
+            () => browserClient.create("items", tooLong, { a: 1 }),
+            /Invalid recordId/,
+        );
+        await browserClient.create("items", "valid_item", { ok: true });
+
+        const report = await browserClient.sync();
+        assert.equal(report.pushedRejected, 1);
+        assert.equal(report.pushedAccepted, 1);
+        assert.deepEqual(pushedRecordIds, ["valid_item"]);
+        assert.equal(await browserClient.getPendingCount(), 0);
+        await browserClient.close();
+    } finally {
+        globalThis.fetch = originalFetch;
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

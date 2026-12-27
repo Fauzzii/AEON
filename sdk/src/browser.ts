@@ -16,6 +16,19 @@ import type {
 
 const PROTOCOL_VERSION = "0.1";
 const CURSOR_KEY = "last_cursor";
+const MAX_IDENTIFIER_LEN = 256;
+
+function isValidId(value: string): boolean {
+    return value.length > 0 && value === value.trim() && [...value].length <= MAX_IDENTIFIER_LEN;
+}
+
+function assertValidId(name: string, value: string): void {
+    if (!isValidId(value)) {
+        throw new Error(
+            `Invalid ${name}: must be non-empty, trimmed, and at most ${MAX_IDENTIFIER_LEN} characters`,
+        );
+    }
+}
 
 function generateUuidV7(): string {
     const bytes = new Uint8Array(16);
@@ -512,6 +525,8 @@ export class AeonBrowserClient {
     private writeQueue: Promise<unknown> = Promise.resolve();
 
     constructor(options: AeonBrowserClientOptions) {
+        assertValidId("projectId", options.projectId);
+        assertValidId("deviceId", options.deviceId);
         this.serverUrl = options.serverUrl.replace(/\/+$/, "");
         this.projectId = options.projectId;
         this.deviceId = options.deviceId;
@@ -575,6 +590,12 @@ export class AeonBrowserClient {
         await this.storage.close();
     }
 
+    private enqueueStorage<T>(fn: () => Promise<T>): Promise<T> {
+        const run = this.writeQueue.then(fn);
+        this.writeQueue = run.catch(() => undefined);
+        return run;
+    }
+
     async sync(batchSize = 200): Promise<SyncReport> {
         const report: SyncReport = {
             pushedAccepted: 0,
@@ -586,8 +607,35 @@ export class AeonBrowserClient {
         };
 
         while (true) {
-            const pending = await this.storage.listPendingOutbox(batchSize);
-            if (pending.length === 0) break;
+            const rawPending = await this.enqueueStorage(() =>
+                this.storage.listPendingOutbox(batchSize),
+            );
+            if (rawPending.length === 0) break;
+
+            const pending: StoredOutboxEntry[] = [];
+            for (const op of rawPending) {
+                if (
+                    !isValidId(op.projectId) ||
+                    !isValidId(op.deviceId) ||
+                    !isValidId(op.collection) ||
+                    !isValidId(op.recordId)
+                ) {
+                    const rejected = {
+                        status: "rejected" as const,
+                        operation_id: op.operationId,
+                        code: "VALIDATION_FAILED",
+                        retryable: false,
+                    };
+                    report.outcomes.push(rejected);
+                    report.pushedRejected += 1;
+                    await this.enqueueStorage(() =>
+                        this.storage.markOutboxStatus(op.operationId, "rejected"),
+                    );
+                } else {
+                    pending.push(op);
+                }
+            }
+            if (pending.length === 0) continue;
 
             const envelopes: OperationEnvelope[] = pending.map((p) => ({
                 operation_id: p.operationId,
@@ -621,56 +669,58 @@ export class AeonBrowserClient {
             const pushRes = (await res.json()) as PushResponse;
             const byOpId = new Map(pending.map((p) => [p.operationId, p]));
 
-            for (const outcome of pushRes.outcomes) {
-                report.outcomes.push(outcome);
-                const entry = byOpId.get(outcome.operation_id);
-                if (outcome.status === "accepted") {
-                    report.pushedAccepted += 1;
-                    await this.storage.markOutboxStatus(
-                        outcome.operation_id,
-                        "acked",
-                        entry
-                            ? {
-                                  collection: entry.collection,
-                                  recordId: entry.recordId,
-                                  version: outcome.result_version,
-                              }
-                            : undefined,
-                    );
-                } else if (outcome.status === "already_accepted") {
-                    report.pushedAlreadyAccepted += 1;
-                    await this.storage.markOutboxStatus(
-                        outcome.operation_id,
-                        "acked",
-                        entry
-                            ? {
-                                  collection: entry.collection,
-                                  recordId: entry.recordId,
-                                  version: outcome.result_version,
-                              }
-                            : undefined,
-                    );
-                } else if (outcome.status === "conflict") {
-                    report.pushedConflicts += 1;
-                    await this.storage.markOutboxStatus(
-                        outcome.operation_id,
-                        "conflict",
-                        undefined,
-                        entry
-                            ? {
-                                  collection: entry.collection,
-                                  recordId: entry.recordId,
-                                  currentVersion: outcome.current_version,
-                                  serverData: outcome.server_data,
-                                  serverDeleted: outcome.server_deleted,
-                              }
-                            : undefined,
-                    );
-                } else {
-                    report.pushedRejected += 1;
-                    await this.storage.markOutboxStatus(outcome.operation_id, "rejected");
+            await this.enqueueStorage(async () => {
+                for (const outcome of pushRes.outcomes) {
+                    report.outcomes.push(outcome);
+                    const entry = byOpId.get(outcome.operation_id);
+                    if (outcome.status === "accepted") {
+                        report.pushedAccepted += 1;
+                        await this.storage.markOutboxStatus(
+                            outcome.operation_id,
+                            "acked",
+                            entry
+                                ? {
+                                      collection: entry.collection,
+                                      recordId: entry.recordId,
+                                      version: outcome.result_version,
+                                  }
+                                : undefined,
+                        );
+                    } else if (outcome.status === "already_accepted") {
+                        report.pushedAlreadyAccepted += 1;
+                        await this.storage.markOutboxStatus(
+                            outcome.operation_id,
+                            "acked",
+                            entry
+                                ? {
+                                      collection: entry.collection,
+                                      recordId: entry.recordId,
+                                      version: outcome.result_version,
+                                  }
+                                : undefined,
+                        );
+                    } else if (outcome.status === "conflict") {
+                        report.pushedConflicts += 1;
+                        await this.storage.markOutboxStatus(
+                            outcome.operation_id,
+                            "conflict",
+                            undefined,
+                            entry
+                                ? {
+                                      collection: entry.collection,
+                                      recordId: entry.recordId,
+                                      currentVersion: outcome.current_version,
+                                      serverData: outcome.server_data,
+                                      serverDeleted: outcome.server_deleted,
+                                  }
+                                : undefined,
+                        );
+                    } else {
+                        report.pushedRejected += 1;
+                        await this.storage.markOutboxStatus(outcome.operation_id, "rejected");
+                    }
                 }
-            }
+            });
         }
 
         while (true) {
@@ -689,7 +739,9 @@ export class AeonBrowserClient {
             }
 
             const pullRes = (await res.json()) as PullResponse;
-            await this.storage.applyPullPage(pullRes.changes, pullRes.next_cursor);
+            await this.enqueueStorage(() =>
+                this.storage.applyPullPage(pullRes.changes, pullRes.next_cursor),
+            );
             report.pulledChanges += pullRes.changes.length;
 
             if (!pullRes.has_more) break;
@@ -703,12 +755,9 @@ export class AeonBrowserClient {
         recordId: string,
         mutation: Mutation,
     ): Promise<string> {
-        // Serialize local writes so concurrent read-modify-write cycles cannot overwrite each other.
-        const run = this.writeQueue.then(() =>
+        return this.enqueueStorage(() =>
             this.applyLocalWriteUnsafe(collection, recordId, mutation),
         );
-        this.writeQueue = run.catch(() => undefined);
-        return run;
     }
 
     private async applyLocalWriteUnsafe(
@@ -716,6 +765,8 @@ export class AeonBrowserClient {
         recordId: string,
         mutation: Mutation,
     ): Promise<string> {
+        assertValidId("collection", collection);
+        assertValidId("recordId", recordId);
         if (mutation.type === "create" || mutation.type === "update") {
             const payload = mutation.type === "create" ? mutation.data : mutation.patch;
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) {

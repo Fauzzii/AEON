@@ -17,6 +17,19 @@ import type {
 
 const PROTOCOL_VERSION = "0.1";
 const LAST_CURSOR_KEY = "last_cursor";
+const MAX_IDENTIFIER_LEN = 256;
+
+function isValidId(value: string): boolean {
+    return value.length > 0 && value === value.trim() && [...value].length <= MAX_IDENTIFIER_LEN;
+}
+
+function assertValidId(name: string, value: string): void {
+    if (!isValidId(value)) {
+        throw new Error(
+            `Invalid ${name}: must be non-empty, trimmed, and at most ${MAX_IDENTIFIER_LEN} characters`,
+        );
+    }
+}
 
 function generateUuidV7(): string {
     const bytes = new Uint8Array(16);
@@ -44,6 +57,8 @@ export class AeonClient {
     private autoSync: WsAutoSyncController | null = null;
 
     constructor(options: AeonClientOptions) {
+        assertValidId("projectId", options.projectId);
+        assertValidId("deviceId", options.deviceId);
         this.serverUrl = options.serverUrl.replace(/\/+$/, "");
         this.projectId = options.projectId;
         this.deviceId = options.deviceId;
@@ -237,8 +252,37 @@ export class AeonClient {
 
         // 1. Push pending outbox operations
         while (true) {
-            const pending = this.listPendingOutbox(batchSize);
-            if (pending.length === 0) break;
+            const rawPending = this.listPendingOutbox(batchSize);
+            if (rawPending.length === 0) break;
+
+            // Quarantine any pre-existing invalid outbox entries locally so one bad op never
+            // triggers a 422 that blocks all other valid records.
+            const pending: OperationEnvelope[] = [];
+            const invalidOutcomes: OperationOutcome[] = [];
+            for (const op of rawPending) {
+                if (
+                    !isValidId(op.project_id) ||
+                    !isValidId(op.device_id) ||
+                    !isValidId(op.collection) ||
+                    !isValidId(op.record_id)
+                ) {
+                    const rejected: OperationOutcome = {
+                        status: "rejected",
+                        operation_id: op.operation_id,
+                        code: "VALIDATION_FAILED",
+                        retryable: false,
+                    };
+                    invalidOutcomes.push(rejected);
+                    report.outcomes.push(rejected);
+                    report.pushedRejected += 1;
+                } else {
+                    pending.push(op);
+                }
+            }
+            if (invalidOutcomes.length > 0) {
+                this.recordPushOutcomes(invalidOutcomes);
+            }
+            if (pending.length === 0) continue;
 
             const res = await fetch(`${this.serverUrl}/v1/sync/push`, {
                 method: "POST",
@@ -300,6 +344,8 @@ export class AeonClient {
     }
 
     private applyLocalWrite(collection: string, recordId: string, mutation: Mutation): string {
+        assertValidId("collection", collection);
+        assertValidId("recordId", recordId);
         if (mutation.type === "create" || mutation.type === "update") {
             const payload = mutation.type === "create" ? mutation.data : mutation.patch;
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
