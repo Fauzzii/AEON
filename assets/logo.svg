@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="aeon-slate" x1="10" y1="20" x2="34" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="aeon-orange" x1="30" y1="20" x2="54" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left sync loop (slate) -->
+  <path
+    d="M32 32 C25 42 11 45 11 32 C11 21.9 19.5 21.5 26.6 26.5"
+    stroke="url(#aeon-slate)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Right sync loop (rust-orange) -->
+  <path
+    d="M32 32 C39 22 53 19 53 32 C53 42.1 44.5 42.5 37.4 37.5"
+    stroke="url(#aeon-orange)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
