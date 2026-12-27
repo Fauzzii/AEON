@@ -3,14 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MnemosyneClient } from "../src/index.js";
+import { AeonClient } from "../src/index.js";
 
 test("offline writes persist atomically across restarts", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemosyne-sdk-"));
+    const dir = mkdtempSync(join(tmpdir(), "aeon-sdk-"));
     const dbPath = join(dir, "client.db");
 
     try {
-        const client1 = new MnemosyneClient({
+        const client1 = new AeonClient({
             dbPath,
             serverUrl: "http://127.0.0.1:8080",
             projectId: "proj_demo",
@@ -24,7 +24,7 @@ test("offline writes persist atomically across restarts", () => {
         client1.close();
 
         // Reopen the same SQLite database
-        const client2 = new MnemosyneClient({
+        const client2 = new AeonClient({
             dbPath,
             serverUrl: "http://127.0.0.1:8080",
             projectId: "proj_demo",

@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/mnemosyne-core",
-    "crates/mnemosyne-protocol",
-    "crates/mnemosyne-storage",
-    "crates/mnemosyne-server",
-    "crates/mnemosyne-sync",
-    "crates/mnemosyne-cli", 
-    "crates/mnemosyne-conflict",
+    "crates/aeon-core",
+    "crates/aeon-protocol",
+    "crates/aeon-storage",
+    "crates/aeon-server",
+    "crates/aeon-sync",
+    "crates/aeon-cli", 
+    "crates/aeon-conflict",
 ]
 
 [workspace.package]

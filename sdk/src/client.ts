@@ -4,7 +4,7 @@ import type {
     ChangeRecord,
     JsonObject,
     LocalRecord,
-    MnemosyneClientOptions,
+    AeonClientOptions,
     Mutation,
     OperationEnvelope,
     OperationOutcome,
@@ -32,7 +32,7 @@ function generateUuidV7(): string {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export class MnemosyneClient {
+export class AeonClient {
     private readonly db: DatabaseSync;
     private readonly serverUrl: string;
     private readonly projectId: string;
@@ -40,7 +40,7 @@ export class MnemosyneClient {
     private readonly token: string;
     private readonly schemaVersion: number;
 
-    constructor(options: MnemosyneClientOptions) {
+    constructor(options: AeonClientOptions) {
         this.serverUrl = options.serverUrl.replace(/\/+$/, "");
         this.projectId = options.projectId;
         this.deviceId = options.deviceId;

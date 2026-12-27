@@ -1,17 +1,17 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MnemosyneClient } from "../../sdk/dist/src/index.js";
+import { AeonClient } from "../../sdk/dist/src/index.js";
 
 const SERVER_URL = process.env.SERVER_URL ?? "http://127.0.0.1:8080";
 const PROJECT_ID = process.env.PROJECT_ID ?? "proj_inventory_demo";
 const API_TOKEN = process.env.API_TOKEN ?? "demo_secret_token";
 
-const tmpDir = mkdtempSync(join(tmpdir(), "mnemosyne-demo-"));
+const tmpDir = mkdtempSync(join(tmpdir(), "aeon-demo-"));
 const warehouseDb = join(tmpDir, "warehouse.db");
 const cashierDb = join(tmpDir, "cashier.db");
 
-const warehouse = new MnemosyneClient({
+const warehouse = new AeonClient({
     dbPath: warehouseDb,
     serverUrl: SERVER_URL,
     projectId: PROJECT_ID,
@@ -19,7 +19,7 @@ const warehouse = new MnemosyneClient({
     token: API_TOKEN,
 });
 
-const cashier = new MnemosyneClient({
+const cashier = new AeonClient({
     dbPath: cashierDb,
     serverUrl: SERVER_URL,
     projectId: PROJECT_ID,

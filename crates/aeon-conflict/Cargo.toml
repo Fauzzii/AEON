@@ -1,0 +1,10 @@
+[package]
+name = "aeon-conflict"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aeon-core = { path = "../aeon-core" }
+serde.workspace = true
+serde_json.workspace = true

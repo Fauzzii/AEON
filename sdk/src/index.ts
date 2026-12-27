@@ -1,9 +1,9 @@
-export { MnemosyneClient } from "./client.js";
+export { AeonClient } from "./client.js";
 export type {
     ChangeRecord,
     JsonObject,
     LocalRecord,
-    MnemosyneClientOptions,
+    AeonClientOptions,
     Mutation,
     OperationEnvelope,
     OperationOutcome,

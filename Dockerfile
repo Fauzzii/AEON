@@ -4,15 +4,15 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release -p mnemosyne-server
+RUN cargo build --release -p aeon-server
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-COPY --from=builder /app/target/release/mnemosyne-server /usr/local/bin/mnemosyne-server
+COPY --from=builder /app/target/release/aeon-server /usr/local/bin/aeon-server
 
 ENV BIND_ADDR=0.0.0.0:8080
 EXPOSE 8080
 
-CMD ["mnemosyne-server"]
+CMD ["aeon-server"]

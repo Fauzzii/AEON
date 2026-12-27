@@ -7,9 +7,9 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - mnemosyne_pgdata:/var/lib/postgresql/data
+      - aeon_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mnemosyne} -d ${POSTGRES_DB:-mnemosyne}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aeon} -d ${POSTGRES_DB:-aeon}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -21,11 +21,11 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-mnemosyne}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-mnemosyne}
+      DATABASE_URL: postgres://${POSTGRES_USER:-aeon}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-aeon}
       BIND_ADDR: 0.0.0.0:8080
       RUST_LOG: info
     ports:
       - "8080:8080"
 
 volumes:
-  mnemosyne_pgdata:
+  aeon_pgdata:

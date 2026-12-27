@@ -1,0 +1,18 @@
+[package]
+name = "aeon-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aeon-core = { path = "../aeon-core" }
+aeon-protocol = { path = "../aeon-protocol" }
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true

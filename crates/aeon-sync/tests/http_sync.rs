@@ -1,0 +1,93 @@
+use aeon_core::{CollectionName, DeviceId, Mutation, ProjectId, RecordId};
+use aeon_server::auth::sha256_hex;
+use aeon_server::{AppState, build_router, connect_and_migrate};
+use aeon_storage::{LocalStore, WriteInput};
+use aeon_sync::{HttpSyncTransport, SyncEngine};
+use serde_json::json;
+use tempfile::NamedTempFile;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn rust_clients_sync_over_real_http_transport() {
+    dotenvy::dotenv().ok();
+    let database_url = std::env::var("DATABASE_URL")
+        .expect("DATABASE_URL must be set (run `docker compose up -d postgres`)");
+    let pool = connect_and_migrate(&database_url)
+        .await
+        .expect("connect and migrate");
+
+    let project_id_str = format!("proj_{}", Uuid::now_v7());
+    let raw_token = format!("tok_{}", Uuid::now_v7());
+    let token_hash = sha256_hex(raw_token.as_bytes());
+
+    sqlx::query("INSERT INTO projects (project_id, name, api_token_hash) VALUES ($1, $2, $3)")
+        .bind(&project_id_str)
+        .bind("HTTP Transport Test")
+        .bind(&token_hash)
+        .execute(&pool)
+        .await
+        .expect("insert project");
+
+    // Spawn real Axum HTTP server on an OS-assigned free port
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind port");
+    let addr = listener.local_addr().expect("local addr");
+    let server_handle = tokio::spawn(async move {
+        let app = build_router(AppState { pool });
+        axum::serve(listener, app).await.expect("serve axum");
+    });
+
+    let base_url = format!("http://{addr}");
+    let project_id = ProjectId::new(project_id_str).expect("project id");
+    let collection = CollectionName::new("inventory_items").expect("collection");
+    let record_id = RecordId::new("item_http").expect("record id");
+
+    let db_a = NamedTempFile::new().expect("db a");
+    let db_b = NamedTempFile::new().expect("db b");
+    let store_a = LocalStore::open(db_a.path()).await.expect("open a");
+    let store_b = LocalStore::open(db_b.path()).await.expect("open b");
+
+    let engine_a = SyncEngine::new(
+        store_a.clone(),
+        HttpSyncTransport::new(&base_url, &raw_token),
+    );
+    let engine_b = SyncEngine::new(
+        store_b.clone(),
+        HttpSyncTransport::new(&base_url, &raw_token),
+    );
+
+    // Client A writes offline and syncs over HTTP
+    store_a
+        .apply_local_write(WriteInput {
+            project_id,
+            device_id: DeviceId::new("rust_dev_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: record_id.clone(),
+            mutation: Mutation::Create {
+                data: json!({ "name": "Switch 24-Port", "quantity": 3 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("write a");
+
+    let rep_a = engine_a.sync_once().await.expect("http sync a");
+    assert_eq!(rep_a.pushed_accepted, 1);
+
+    // Client B pulls over HTTP and verifies convergence
+    let rep_b = engine_b.sync_once().await.expect("http sync b");
+    assert_eq!(rep_b.pulled_changes, 1);
+
+    let rec_b = store_b
+        .get_record(&collection, &record_id)
+        .await
+        .expect("get b")
+        .expect("record exists on b");
+    assert_eq!(rec_b.version, 1);
+    assert_eq!(
+        rec_b.data,
+        json!({ "name": "Switch 24-Port", "quantity": 3 })
+    );
+
+    server_handle.abort();
+}

@@ -83,7 +83,7 @@ export interface SyncReport {
     outcomes: OperationOutcome[];
 }
 
-export interface MnemosyneClientOptions {
+export interface AeonClientOptions {
     dbPath: string;
     serverUrl: string;
     projectId: string;

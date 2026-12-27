@@ -1,0 +1,17 @@
+[package]
+name = "aeon-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "aeon"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+dotenvy.workspace = true
+aeon-server = { path = "../aeon-server" }
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true

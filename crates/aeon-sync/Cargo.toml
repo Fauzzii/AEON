@@ -1,0 +1,25 @@
+[package]
+name = "aeon-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aeon-core = { path = "../aeon-core" }
+aeon-protocol = { path = "../aeon-protocol" }
+aeon-storage = { path = "../aeon-storage" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+dotenvy.workspace = true
+http-body-util = "0.1"
+aeon-server = { path = "../aeon-server" }
+sqlx.workspace = true
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+uuid.workspace = true
