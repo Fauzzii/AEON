@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -11,13 +12,16 @@ use mnemosyne_protocol::{
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use sqlx::types::Json as SqlxJson;
+use tokio::sync::broadcast;
 
 use crate::AppState;
 use crate::auth::{ApiError, AuthenticatedProject, sha256_hex};
+use crate::ws::ChangeHint;
 
 pub async fn push_handler(
     State(state): State<AppState>,
     auth: AuthenticatedProject,
+    Extension(notifier): Extension<broadcast::Sender<ChangeHint>>,
     Json(req): Json<PushRequest>,
 ) -> Result<Json<PushResponse>, (StatusCode, Json<ApiError>)> {
     if let Err(err) = req.validate() {
@@ -43,6 +47,15 @@ pub async fn push_handler(
                     }),
                 )
             })?;
+        if let OperationOutcome::Accepted {
+            server_sequence, ..
+        } = &outcome
+        {
+            let _ = notifier.send(ChangeHint {
+                project_id: auth.project_id.to_string(),
+                server_sequence: *server_sequence,
+            });
+        }
         outcomes.push(outcome);
     }
 

@@ -4,16 +4,18 @@ pub mod config;
 pub mod error;
 pub mod pull;
 pub mod push;
+pub mod ws;
 
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 
 use crate::error::ServerError;
@@ -41,14 +43,18 @@ pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ServerErr
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let (notifier, _) = broadcast::channel::<ws::ChangeHint>(256);
+
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/v1/sync/push", post(push::push_handler))
         .route("/v1/sync/pull", get(pull::pull_handler))
+        .route("/v1/sync/ws", get(ws::ws_handler))
         .route("/v1/admin/overview", get(admin::overview_handler))
         .route("/v1/admin/projects", get(admin::projects_handler))
         .route("/v1/admin/changes", get(admin::changes_handler))
+        .layer(Extension(notifier))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
