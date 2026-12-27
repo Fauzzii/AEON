@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.3.1-EA580C?style=flat-square" alt="Release: v0.3.1" />
+  <img src="https://img.shields.io/badge/release-v0.3.2-EA580C?style=flat-square" alt="Release: v0.3.2" />
   <img src="https://img.shields.io/badge/rust-edition%202024-orange?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/server%20db-PostgreSQL%2016-336791?style=flat-square" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/client%20db-SQLite-003B57?style=flat-square" alt="SQLite" />
@@ -131,7 +131,7 @@ With AEON (Local-First):
 
 ```text
 AEON/
-├── Cargo.toml                  # Rust workspace manifest (v0.3.1)
+├── Cargo.toml                  # Rust workspace manifest (v0.3.2)
 ├── Dockerfile                  # Multi-stage release image for aeon-server
 ├── docker-compose.yml          # Self-hosted PostgreSQL 16 + aeon-server stack
 ├── .env.example                # Environment variable template
@@ -553,6 +553,7 @@ pnpm --dir studio build
 
 ### Production Best Practices
 
+- **Project-scoped token model (current limitation):** Each project currently uses a single bearer API token with full read/write access to all records in that project. This fits trusted internal devices (POS terminals, warehouse scanners, company tablets) well, but is **not** intended for untrusted public multi-tenant browser users until per-user / row-level auth and selective sync land in a future release.
 - **Terminate TLS in front of `aeon-server`:** Always run behind Caddy, Nginx, or a cloud load balancer with HTTPS/WSS.
 - **Protect admin endpoints:** Restrict `/v1/admin/*` to internal networks or a reverse proxy with authentication until built-in admin token auth lands.
 - **Never commit secrets or local DB files:** Keep `.env`, API tokens, and `*.db` files out of version control.
@@ -565,7 +566,8 @@ pnpm --dir studio build
 
 - **`v0.1.0` (Complete):** Core Rust sync engine, Axum/PostgreSQL server, atomic SQLite outbox/cursor, Node.js TypeScript SDK, two-client offline inventory demo, Docker Compose, and CI.
 - **`v0.2.0` (Complete):** Full rebrand to **AEON**, Operator CLI (`aeon-cli`), extracted conflict policy crate (`aeon-conflict`), native `reqwest` HTTP sync transport, project-scoped WebSocket change hints (`/v1/sync/ws`), admin observability API + CORS, and **AEON Studio** dashboard.
-- **`v0.3.1` (Current Release):** Reliability & security hardening—per-record sequential outbox batching and `base_version` rebasing (fixes offline `create` → `update` self-conflicts across Rust, Node, and Browser SDKs), project-scoped `pg_advisory_xact_lock` serialization (eliminates concurrent `create` overwrites and `BIGSERIAL` pull gaps), pull guard for pending local writes, idempotent conflict recording, fail-closed `ADMIN_TOKEN` auth + Docker Compose forwarding, and updated `Dockerfile` (`rust:1-slim`).
+- **`v0.3.1` (Complete):** Reliability & security hardening—per-record sequential outbox batching and `base_version` rebasing, project-scoped `pg_advisory_xact_lock` serialization, pull guard for pending local writes, idempotent conflict recording, and fail-closed `ADMIN_TOKEN` auth.
+- **`v0.3.2` (Current Release):** Post-conflict recovery (conflict responses include authoritative `server_data`/`server_deleted` to reconcile local records immediately so subsequent edits never get stuck), monotonic version preservation on offline `delete` → `create`, aligned `rust:1-slim-bookworm` Dockerfile, empty default `ADMIN_TOKEN=` in `.env.example`, and explicit project-token scope documentation.
 
 ---
 
