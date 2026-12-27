@@ -347,13 +347,6 @@ export class AeonClient {
                  AND p.collection = o.collection
                  AND p.record_id = o.record_id
            )
-           AND NOT EXISTS (
-               SELECT 1
-               FROM outbox_operations c
-               WHERE c.status = 'conflict'
-                 AND c.collection = o.collection
-                 AND c.record_id = o.record_id
-           )
          ORDER BY o.client_sequence ASC
          LIMIT ?`,
             )
@@ -422,9 +415,43 @@ export class AeonClient {
                             .run(outcome.result_version, target.collection, target.record_id);
                     }
                 } else if (outcome.status === "conflict") {
+                    const target = this.db
+                        .prepare(`SELECT collection, record_id FROM outbox_operations WHERE operation_id = ?`)
+                        .get(outcome.operation_id) as { collection: string; record_id: string } | undefined;
+
                     this.db
                         .prepare(`UPDATE outbox_operations SET status = 'conflict' WHERE operation_id = ?`)
                         .run(outcome.operation_id);
+
+                    if (target) {
+                        this.db
+                            .prepare(
+                                `UPDATE outbox_operations
+                 SET status = 'conflict'
+                 WHERE status = 'pending' AND collection = ? AND record_id = ?`,
+                            )
+                            .run(target.collection, target.record_id);
+
+                        if (outcome.server_data !== undefined) {
+                            const now = new Date().toISOString();
+                            const deletedAt = outcome.server_deleted ? now : null;
+                            this.db
+                                .prepare(
+                                    `INSERT INTO local_records (collection, record_id, version, data, deleted_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(collection, record_id)
+                   DO UPDATE SET version = excluded.version, data = excluded.data, deleted_at = excluded.deleted_at, updated_at = excluded.updated_at`,
+                                )
+                                .run(
+                                    target.collection,
+                                    target.record_id,
+                                    outcome.current_version,
+                                    JSON.stringify(outcome.server_data),
+                                    deletedAt,
+                                    now,
+                                );
+                        }
+                    }
                 } else {
                     this.db
                         .prepare(`UPDATE outbox_operations SET status = 'rejected' WHERE operation_id = ?`)

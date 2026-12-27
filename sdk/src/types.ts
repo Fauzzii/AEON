@@ -36,6 +36,8 @@ export type OperationOutcome =
         operation_id: string;
         code: string;
         current_version: number;
+        server_data?: JsonObject;
+        server_deleted?: boolean;
     }
     | {
         status: "rejected";
@@ -127,6 +129,13 @@ export interface AsyncStorageAdapter {
         operationId: string,
         status: StoredOutboxEntry["status"],
         acceptedVersion?: { collection: string; recordId: string; version: number },
+        conflictState?: {
+            collection: string;
+            recordId: string;
+            currentVersion: number;
+            serverData?: JsonObject;
+            serverDeleted?: boolean;
+        },
     ): Promise<void>;
     getCursor(): Promise<string | null>;
     applyPullPage(changes: ChangeRecord[], nextCursor: string): Promise<void>;

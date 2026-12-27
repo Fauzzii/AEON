@@ -160,12 +160,65 @@ impl LocalStore {
                         .await?;
                     }
                 }
-                OperationOutcome::Conflict { operation_id, .. } => {
+                OperationOutcome::Conflict {
+                    operation_id,
+                    current_version,
+                    server_data,
+                    server_deleted,
+                    ..
+                } => {
+                    let op_id_str = operation_id.to_string();
+                    let target: Option<(String, String)> = sqlx::query_as(
+                        "SELECT collection, record_id FROM outbox_operations WHERE operation_id = ?",
+                    )
+                    .bind(&op_id_str)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+
                     sqlx::query("UPDATE outbox_operations SET status = ? WHERE operation_id = ?")
                         .bind(OperationStatus::Conflict.as_str())
-                        .bind(operation_id.to_string())
+                        .bind(&op_id_str)
                         .execute(&mut *tx)
                         .await?;
+
+                    if let Some((collection, record_id)) = target {
+                        // Mark any remaining queued pending operations for this record as conflict
+                        // so subsequent fresh edits after reconciliation are not blocked.
+                        sqlx::query(
+                            "UPDATE outbox_operations
+                             SET status = ?
+                             WHERE status = 'pending' AND collection = ? AND record_id = ?",
+                        )
+                        .bind(OperationStatus::Conflict.as_str())
+                        .bind(&collection)
+                        .bind(&record_id)
+                        .execute(&mut *tx)
+                        .await?;
+
+                        if let Some(data) = server_data {
+                            let now_str = Utc::now().to_rfc3339();
+                            let deleted_at = if *server_deleted {
+                                Some(now_str.as_str())
+                            } else {
+                                None
+                            };
+                            let data_json = serde_json::to_string(data)?;
+                            sqlx::query(
+                                "INSERT INTO local_records (collection, record_id, version, data, deleted_at, updated_at)
+                                 VALUES (?, ?, ?, ?, ?, ?)
+                                 ON CONFLICT(collection, record_id)
+                                 DO UPDATE SET version = excluded.version, data = excluded.data, deleted_at = excluded.deleted_at, updated_at = excluded.updated_at",
+                            )
+                            .bind(&collection)
+                            .bind(&record_id)
+                            .bind(*current_version as i64)
+                            .bind(&data_json)
+                            .bind(deleted_at)
+                            .bind(&now_str)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
+                    }
                 }
                 OperationOutcome::Rejected { operation_id, .. } => {
                     sqlx::query("UPDATE outbox_operations SET status = ? WHERE operation_id = ?")
@@ -332,6 +385,8 @@ mod tests {
                     operation_id: op_conflict.envelope.operation_id,
                     code: ErrorCode::StaleBaseVersion,
                     current_version: 5,
+                    server_data: None,
+                    server_deleted: false,
                 },
                 OperationOutcome::Rejected {
                     operation_id: op_reject.envelope.operation_id,

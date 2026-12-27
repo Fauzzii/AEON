@@ -225,8 +225,7 @@ impl LocalStore {
         Self::decode_outbox_rows(rows)
     }
 
-    /// Lists at most one pending operation per `(collection, record_id)` (the earliest queued)
-    /// and skips records that have an unresolved `conflict` operation ahead of them.
+    /// Lists at most one pending operation per `(collection, record_id)` (the earliest queued).
     pub async fn list_pushable_outbox(&self, limit: i64) -> Result<Vec<OutboxEntry>, StorageError> {
         let rows = sqlx::query(
             "SELECT o.client_sequence, o.operation_id, o.project_id, o.device_id, o.collection, o.record_id,
@@ -239,13 +238,6 @@ impl LocalStore {
                    WHERE p.status = 'pending'
                      AND p.collection = o.collection
                      AND p.record_id = o.record_id
-               )
-               AND NOT EXISTS (
-                   SELECT 1
-                   FROM outbox_operations c
-                   WHERE c.status = 'conflict'
-                     AND c.collection = o.collection
-                     AND c.record_id = o.record_id
                )
              ORDER BY o.client_sequence ASC
              LIMIT ?",

@@ -134,5 +134,118 @@ async fn rust_clients_sync_over_real_http_transport() {
         json!({ "name": "ThinkPad X1", "quantity": 8 })
     );
 
+    // Regression test: offline delete -> recreate on the same record must succeed without resetting version
+    store_a
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Delete,
+            schema_version: 1,
+        })
+        .await
+        .expect("offline delete");
+
+    store_a
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Create {
+                data: json!({ "name": "ThinkPad X1 Gen 2", "quantity": 20 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("offline recreate");
+
+    let del_recreate = engine_a.sync_once().await.expect("sync delete+recreate");
+    assert_eq!(del_recreate.pushed_accepted, 2);
+    assert_eq!(del_recreate.pushed_conflicts, 0);
+
+    let reborn = store_a
+        .get_record(&collection, &seq_rec_id)
+        .await
+        .expect("get reborn")
+        .expect("reborn exists");
+    assert_eq!(reborn.version, 4);
+    assert_eq!(
+        reborn.data,
+        json!({ "name": "ThinkPad X1 Gen 2", "quantity": 20 })
+    );
+
+    // Regression test: editing a record AFTER a conflict must recover cleanly (not get stuck!)
+    engine_b.sync_once().await.expect("sync b to v4");
+
+    // Device A updates to v5 and pushes
+    store_a
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Update {
+                patch: json!({ "quantity": 100 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("a update 100");
+    let r_a = engine_a.sync_once().await.expect("sync a 100");
+    assert_eq!(r_a.pushed_accepted, 1);
+
+    // Device B (still at v4) writes stale edit -> conflict -> reconciles local record to server v5 (qty: 100)
+    store_b
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_b").expect("dev b"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Update {
+                patch: json!({ "quantity": 5 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("b stale update");
+    let r_b1 = engine_b.sync_once().await.expect("sync b conflict");
+    assert_eq!(r_b1.pushed_conflicts, 1);
+
+    let b_after_conflict = store_b
+        .get_record(&collection, &seq_rec_id)
+        .await
+        .expect("get b after conflict")
+        .expect("exists");
+    assert_eq!(b_after_conflict.version, 5);
+    assert_eq!(b_after_conflict.data["quantity"], 100);
+
+    // Device B edits the same record AGAIN after conflict -> must push and succeed as v6!
+    store_b
+        .apply_local_write(WriteInput {
+            project_id,
+            device_id: DeviceId::new("device_b").expect("dev b"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Update {
+                patch: json!({ "quantity": 95 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("b post-conflict update");
+    let r_b2 = engine_b.sync_once().await.expect("sync b post-conflict");
+    assert_eq!(r_b2.pushed_accepted, 1);
+    assert_eq!(r_b2.pushed_conflicts, 0);
+
+    let b_final = store_b
+        .get_record(&collection, &seq_rec_id)
+        .await
+        .expect("get b final")
+        .expect("exists");
+    assert_eq!(b_final.version, 6);
+    assert_eq!(b_final.data["quantity"], 95);
+
     server_handle.abort();
 }

@@ -78,17 +78,12 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
     }
 
     async listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]> {
-        const conflicted = new Set(
-            this.outbox
-                .filter((o) => o.status === "conflict")
-                .map((o) => recordKey(o.collection, o.recordId)),
-        );
         const seen = new Set<string>();
         const eligible: StoredOutboxEntry[] = [];
         for (const o of this.outbox) {
             if (o.status !== "pending") continue;
             const key = recordKey(o.collection, o.recordId);
-            if (conflicted.has(key) || seen.has(key)) continue;
+            if (seen.has(key)) continue;
             seen.add(key);
             eligible.push({ ...o });
             if (eligible.length >= limit) break;
@@ -104,6 +99,13 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
         operationId: string,
         status: StoredOutboxEntry["status"],
         acceptedVersion?: { collection: string; recordId: string; version: number },
+        conflictState?: {
+            collection: string;
+            recordId: string;
+            currentVersion: number;
+            serverData?: JsonObject;
+            serverDeleted?: boolean;
+        },
     ): Promise<void> {
         const entry = this.outbox.find((o) => o.operationId === operationId);
         if (entry) entry.status = status;
@@ -119,6 +121,28 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
             );
             if (nextPending) {
                 nextPending.baseVersion = acceptedVersion.version;
+            }
+        }
+        if (conflictState) {
+            for (const o of this.outbox) {
+                if (
+                    o.status === "pending" &&
+                    o.collection === conflictState.collection &&
+                    o.recordId === conflictState.recordId
+                ) {
+                    o.status = "conflict";
+                }
+            }
+            if (conflictState.serverData !== undefined) {
+                const now = new Date().toISOString();
+                this.records.set(recordKey(conflictState.collection, conflictState.recordId), {
+                    collection: conflictState.collection,
+                    recordId: conflictState.recordId,
+                    version: conflictState.currentVersion,
+                    data: structuredClone(conflictState.serverData),
+                    deletedAt: conflictState.serverDeleted ? now : null,
+                    updatedAt: now,
+                });
             }
         }
     }
@@ -241,17 +265,12 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
                 const all = ((req.result as StoredOutboxEntry[]) ?? []).sort(
                     (a, b) => a.clientSequence - b.clientSequence,
                 );
-                const conflicted = new Set(
-                    all
-                        .filter((o) => o.status === "conflict")
-                        .map((o) => recordKey(o.collection, o.recordId)),
-                );
                 const seen = new Set<string>();
                 const eligible: StoredOutboxEntry[] = [];
                 for (const o of all) {
                     if (o.status !== "pending") continue;
                     const key = recordKey(o.collection, o.recordId);
-                    if (conflicted.has(key) || seen.has(key)) continue;
+                    if (seen.has(key)) continue;
                     seen.add(key);
                     eligible.push(o);
                     if (eligible.length >= limit) break;
@@ -279,10 +298,18 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
         operationId: string,
         status: StoredOutboxEntry["status"],
         acceptedVersion?: { collection: string; recordId: string; version: number },
+        conflictState?: {
+            collection: string;
+            recordId: string;
+            currentVersion: number;
+            serverData?: JsonObject;
+            serverDeleted?: boolean;
+        },
     ): Promise<void> {
         const db = await this.openDb();
         return new Promise((resolve, reject) => {
-            const stores = acceptedVersion
+            const needsRecords = Boolean(acceptedVersion || conflictState?.serverData !== undefined);
+            const stores = needsRecords
                 ? ["outbox_operations", "local_records"]
                 : ["outbox_operations"];
             const tx = db.transaction(stores, "readwrite");
@@ -310,6 +337,19 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
                         outboxStore.put(nextPending);
                     }
                 }
+                if (conflictState) {
+                    for (const o of all) {
+                        if (
+                            o.operationId !== operationId &&
+                            o.status === "pending" &&
+                            o.collection === conflictState.collection &&
+                            o.recordId === conflictState.recordId
+                        ) {
+                            o.status = "conflict";
+                            outboxStore.put(o);
+                        }
+                    }
+                }
             };
             if (acceptedVersion) {
                 const recStore = tx.objectStore("local_records");
@@ -321,6 +361,17 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
                         recStore.put(rec);
                     }
                 };
+            }
+            if (conflictState?.serverData !== undefined) {
+                const now = new Date().toISOString();
+                tx.objectStore("local_records").put({
+                    collection: conflictState.collection,
+                    recordId: conflictState.recordId,
+                    version: conflictState.currentVersion,
+                    data: conflictState.serverData,
+                    deletedAt: conflictState.serverDeleted ? now : null,
+                    updatedAt: now,
+                } satisfies LocalRecord);
             }
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
@@ -532,7 +583,20 @@ export class AeonBrowserClient {
                     );
                 } else if (outcome.status === "conflict") {
                     report.pushedConflicts += 1;
-                    await this.storage.markOutboxStatus(outcome.operation_id, "conflict");
+                    await this.storage.markOutboxStatus(
+                        outcome.operation_id,
+                        "conflict",
+                        undefined,
+                        entry
+                            ? {
+                                  collection: entry.collection,
+                                  recordId: entry.recordId,
+                                  currentVersion: outcome.current_version,
+                                  serverData: outcome.server_data,
+                                  serverDeleted: outcome.server_deleted,
+                              }
+                            : undefined,
+                    );
                 } else {
                     report.pushedRejected += 1;
                     await this.storage.markOutboxStatus(outcome.operation_id, "rejected");

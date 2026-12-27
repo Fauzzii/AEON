@@ -194,3 +194,120 @@ test("AeonClient rebases sequential offline create -> update and protects pendin
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test("Node and Browser SDKs recover cleanly and allow new edits after a conflict", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aeon-post-conflict-"));
+    const originalFetch = globalThis.fetch;
+    let pushCall = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/v1/sync/push")) {
+            pushCall += 1;
+            const body = JSON.parse(String(init?.body)) as {
+                operations: Array<{ operation_id: string; base_version: number }>;
+            };
+            if (pushCall % 2 === 1) {
+                // First push conflicts and returns authoritative server state (v5, quantity: 100)
+                return new Response(
+                    JSON.stringify({
+                        protocol_version: "0.1",
+                        outcomes: [
+                            {
+                                status: "conflict",
+                                operation_id: body.operations[0].operation_id,
+                                code: "STALE_BASE_VERSION",
+                                current_version: 5,
+                                server_data: { name: "Coffee", quantity: 100 },
+                                server_deleted: false,
+                            },
+                        ],
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                );
+            }
+            // Second push (after conflict) must carry base_version = 5 and succeed as v6
+            assert.equal(body.operations[0].base_version, 5);
+            return new Response(
+                JSON.stringify({
+                    protocol_version: "0.1",
+                    outcomes: [
+                        {
+                            status: "accepted",
+                            operation_id: body.operations[0].operation_id,
+                            server_sequence: 6,
+                            result_version: 6,
+                        },
+                    ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+            );
+        }
+        if (url.includes("/v1/sync/pull")) {
+            return new Response(
+                JSON.stringify({
+                    protocol_version: "0.1",
+                    changes: [],
+                    next_cursor: "cursor_empty",
+                    has_more: false,
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+            );
+        }
+        return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+        // 1. Node AeonClient
+        const nodeClient = new AeonClient({
+            dbPath: join(dir, "node.db"),
+            serverUrl: "http://127.0.0.1:8080",
+            projectId: "proj_conflict_recovery",
+            deviceId: "dev_node",
+            token: "tok",
+        });
+        nodeClient.create("items", "coffee", { name: "Coffee", quantity: 5 });
+        const r1 = await nodeClient.sync();
+        assert.equal(r1.pushedConflicts, 1);
+        assert.equal(nodeClient.getPendingCount(), 0);
+        assert.equal(nodeClient.get<{ quantity: number }>("items", "coffee")?.data.quantity, 100);
+        assert.equal(nodeClient.get("items", "coffee")?.version, 5);
+
+        nodeClient.update("items", "coffee", { quantity: 95 });
+        const r2 = await nodeClient.sync();
+        assert.equal(r2.pushedAccepted, 1);
+        assert.equal(r2.pushedConflicts, 0);
+        assert.equal(nodeClient.get<{ quantity: number }>("items", "coffee")?.data.quantity, 95);
+        assert.equal(nodeClient.get("items", "coffee")?.version, 6);
+
+        // 2. Browser AeonBrowserClient
+        const browserClient = new AeonBrowserClient({
+            serverUrl: "http://127.0.0.1:8080",
+            projectId: "proj_conflict_recovery",
+            deviceId: "dev_browser",
+            token: "tok",
+            storage: new MemoryStorageAdapter(),
+        });
+        await browserClient.create("items", "coffee", { name: "Coffee", quantity: 5 });
+        const br1 = await browserClient.sync();
+        assert.equal(br1.pushedConflicts, 1);
+        assert.equal(await browserClient.getPendingCount(), 0);
+        assert.equal(
+            (await browserClient.get<{ quantity: number }>("items", "coffee"))?.data.quantity,
+            100,
+        );
+
+        await browserClient.update("items", "coffee", { quantity: 95 });
+        const br2 = await browserClient.sync();
+        assert.equal(br2.pushedAccepted, 1);
+        assert.equal(br2.pushedConflicts, 0);
+        assert.equal(
+            (await browserClient.get<{ quantity: number }>("items", "coffee"))?.data.quantity,
+            95,
+        );
+        await browserClient.close();
+    } finally {
+        globalThis.fetch = originalFetch;
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
