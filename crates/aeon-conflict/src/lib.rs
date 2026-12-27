@@ -73,7 +73,12 @@ pub fn evaluate_mutation(
         }
         Mutation::Update { patch } => {
             let Some((ver, existing_data, false)) = current else {
-                return ConflictDecision::NotFound;
+                return match current {
+                    Some((ver, _, true)) => ConflictDecision::Conflict {
+                        current_version: ver,
+                    },
+                    _ => ConflictDecision::NotFound,
+                };
             };
 
             if ver != base_version && policy == ConflictPolicy::RejectStale {
@@ -89,7 +94,12 @@ pub fn evaluate_mutation(
         }
         Mutation::Delete => {
             let Some((ver, _, false)) = current else {
-                return ConflictDecision::NotFound;
+                return match current {
+                    Some((ver, _, true)) => ConflictDecision::Conflict {
+                        current_version: ver,
+                    },
+                    _ => ConflictDecision::NotFound,
+                };
             };
 
             if ver != base_version && policy == ConflictPolicy::RejectStale {
@@ -184,6 +194,8 @@ mod tests {
             evaluate_mutation(ConflictPolicy::RejectStale, None, 1, &Mutation::Delete),
             ConflictDecision::NotFound
         );
+        // Update/delete against a soft-deleted record is a conflict (so the client learns the
+        // record is gone and reconciles), not a silent NotFound rejection.
         assert_eq!(
             evaluate_mutation(
                 ConflictPolicy::RejectStale,
@@ -193,7 +205,16 @@ mod tests {
                     patch: json!({ "name": "Revive?" }),
                 },
             ),
-            ConflictDecision::NotFound
+            ConflictDecision::Conflict { current_version: 3 }
+        );
+        assert_eq!(
+            evaluate_mutation(
+                ConflictPolicy::RejectStale,
+                Some((3, &existing, true)),
+                3,
+                &Mutation::Delete,
+            ),
+            ConflictDecision::Conflict { current_version: 3 }
         );
     }
 

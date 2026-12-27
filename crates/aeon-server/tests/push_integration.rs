@@ -264,6 +264,66 @@ async fn push_detects_stale_base_version_conflict() {
 }
 
 #[tokio::test]
+async fn update_after_remote_delete_returns_conflict_with_deleted_state() {
+    let (pool, project_id, token) = setup_test_project().await;
+
+    let steps = [
+        (
+            "dev_a",
+            Mutation::Create {
+                data: json!({ "qty": 5 }),
+            },
+            0,
+        ),
+        ("dev_a", Mutation::Delete, 1),
+    ];
+    for (device, mutation, base) in steps {
+        let req = PushRequest {
+            protocol_version: PROTOCOL_VERSION_V0_1.to_owned(),
+            operations: vec![make_op(
+                OperationId::new(),
+                &project_id,
+                device,
+                "item_del",
+                mutation,
+                base,
+            )],
+        };
+        let (s, _) = send_push(pool.clone(), Some(&token), &req).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    let stale_id = OperationId::new();
+    let req = PushRequest {
+        protocol_version: PROTOCOL_VERSION_V0_1.to_owned(),
+        operations: vec![make_op(
+            stale_id,
+            &project_id,
+            "dev_b",
+            "item_del",
+            Mutation::Update {
+                patch: json!({ "qty": 2 }),
+            },
+            1,
+        )],
+    };
+    let (s, body) = send_push(pool, Some(&token), &req).await;
+    assert_eq!(s, StatusCode::OK);
+    let resp: PushResponse = serde_json::from_slice(&body).expect("parse");
+    match &resp.outcomes[0] {
+        OperationOutcome::Conflict {
+            current_version,
+            server_deleted,
+            ..
+        } => {
+            assert_eq!(*current_version, 2);
+            assert!(*server_deleted);
+        }
+        other => panic!("expected conflict, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn concurrent_creates_with_same_id_never_silently_overwrite() {
     let (pool, project_id, token) = setup_test_project().await;
 
