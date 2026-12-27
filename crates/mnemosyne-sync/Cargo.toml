@@ -8,6 +8,9 @@ rust-version.workspace = true
 mnemosyne-core = { path = "../mnemosyne-core" }
 mnemosyne-protocol = { path = "../mnemosyne-protocol" }
 mnemosyne-storage = { path = "../mnemosyne-storage" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
@@ -16,7 +19,6 @@ axum.workspace = true
 dotenvy.workspace = true
 http-body-util = "0.1"
 mnemosyne-server = { path = "../mnemosyne-server" }
-serde_json.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
