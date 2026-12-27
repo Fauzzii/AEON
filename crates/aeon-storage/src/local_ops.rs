@@ -222,6 +222,44 @@ impl LocalStore {
         .fetch_all(self.pool())
         .await?;
 
+        Self::decode_outbox_rows(rows)
+    }
+
+    /// Lists at most one pending operation per `(collection, record_id)` (the earliest queued)
+    /// and skips records that have an unresolved `conflict` operation ahead of them.
+    pub async fn list_pushable_outbox(&self, limit: i64) -> Result<Vec<OutboxEntry>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT o.client_sequence, o.operation_id, o.project_id, o.device_id, o.collection, o.record_id,
+                    o.mutation_json, o.base_version, o.schema_version, o.status, o.created_at
+             FROM outbox_operations o
+             WHERE o.status = 'pending'
+               AND o.client_sequence = (
+                   SELECT MIN(p.client_sequence)
+                   FROM outbox_operations p
+                   WHERE p.status = 'pending'
+                     AND p.collection = o.collection
+                     AND p.record_id = o.record_id
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM outbox_operations c
+                   WHERE c.status = 'conflict'
+                     AND c.collection = o.collection
+                     AND c.record_id = o.record_id
+               )
+             ORDER BY o.client_sequence ASC
+             LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await?;
+
+        Self::decode_outbox_rows(rows)
+    }
+
+    fn decode_outbox_rows(
+        rows: Vec<sqlx::sqlite::SqliteRow>,
+    ) -> Result<Vec<OutboxEntry>, StorageError> {
         let mut entries = Vec::with_capacity(rows.len());
         for row in rows {
             let client_sequence: i64 = row.try_get("client_sequence")?;

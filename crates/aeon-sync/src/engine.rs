@@ -61,11 +61,11 @@ impl<T: SyncTransport> SyncEngine<T> {
     pub async fn sync_once(&self) -> Result<SyncReport, SyncError> {
         let mut report = SyncReport::default();
 
-        // 1. Push pending outbox batches
+        // 1. Push pending outbox batches (at most one op per record per round)
         loop {
             let pending = self
                 .store
-                .list_pending_outbox(self.push_batch_size as i64)
+                .list_pushable_outbox(self.push_batch_size as i64)
                 .await?;
             if pending.is_empty() {
                 break;

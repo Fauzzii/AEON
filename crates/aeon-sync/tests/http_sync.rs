@@ -59,7 +59,7 @@ async fn rust_clients_sync_over_real_http_transport() {
     // Client A writes offline and syncs over HTTP
     store_a
         .apply_local_write(WriteInput {
-            project_id,
+            project_id: project_id.clone(),
             device_id: DeviceId::new("rust_dev_a").expect("dev a"),
             collection: collection.clone(),
             record_id: record_id.clone(),
@@ -87,6 +87,51 @@ async fn rust_clients_sync_over_real_http_transport() {
     assert_eq!(
         rec_b.data,
         json!({ "name": "Switch 24-Port", "quantity": 3 })
+    );
+
+    // Regression test: sequential offline create -> update on the same record must NOT self-conflict
+    let seq_rec_id = RecordId::new("item_sequential").expect("seq rec");
+    store_a
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Create {
+                data: json!({ "name": "ThinkPad X1", "quantity": 10 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("offline create");
+
+    store_a
+        .apply_local_write(WriteInput {
+            project_id: project_id.clone(),
+            device_id: DeviceId::new("device_a").expect("dev a"),
+            collection: collection.clone(),
+            record_id: seq_rec_id.clone(),
+            mutation: Mutation::Update {
+                patch: json!({ "quantity": 8 }),
+            },
+            schema_version: 1,
+        })
+        .await
+        .expect("offline update");
+
+    let seq_report = engine_a.sync_once().await.expect("sync sequential");
+    assert_eq!(seq_report.pushed_accepted, 2);
+    assert_eq!(seq_report.pushed_conflicts, 0);
+
+    let seq_rec = store_a
+        .get_record(&collection, &seq_rec_id)
+        .await
+        .expect("get seq")
+        .expect("seq exists");
+    assert_eq!(seq_rec.version, 2);
+    assert_eq!(
+        seq_rec.data,
+        json!({ "name": "ThinkPad X1", "quantity": 8 })
     );
 
     server_handle.abort();

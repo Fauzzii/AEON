@@ -26,6 +26,21 @@ impl LocalStore {
         let mut tx = self.pool().begin().await?;
 
         for change in changes {
+            // Do not overwrite local_records if there are still unsent local mutations
+            // queued for this record.
+            let (pending_count,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM outbox_operations
+                 WHERE status = 'pending' AND collection = ? AND record_id = ?",
+            )
+            .bind(change.collection.as_str())
+            .bind(change.record_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if pending_count > 0 {
+                continue;
+            }
+
             let is_deleted = change
                 .payload
                 .get("_deleted")
@@ -118,6 +133,25 @@ impl LocalStore {
                             "UPDATE local_records
                              SET version = MAX(version, ?)
                              WHERE collection = ? AND record_id = ?",
+                        )
+                        .bind(*result_version as i64)
+                        .bind(&collection)
+                        .bind(&record_id)
+                        .execute(&mut *tx)
+                        .await?;
+
+                        // Rebase the next pending operation for this record onto the server's
+                        // new result_version so sequential offline edits never self-conflict.
+                        sqlx::query(
+                            "UPDATE outbox_operations
+                             SET base_version = ?
+                             WHERE client_sequence = (
+                                 SELECT MIN(client_sequence)
+                                 FROM outbox_operations
+                                 WHERE status = 'pending'
+                                   AND collection = ?
+                                   AND record_id = ?
+                             )",
                         )
                         .bind(*result_version as i64)
                         .bind(&collection)
