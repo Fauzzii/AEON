@@ -144,7 +144,7 @@ impl LocalStore {
                         // new result_version so sequential offline edits never self-conflict.
                         sqlx::query(
                             "UPDATE outbox_operations
-                             SET base_version = ?
+                             SET base_version = MAX(base_version, ?)
                              WHERE client_sequence = (
                                  SELECT MIN(client_sequence)
                                  FROM outbox_operations

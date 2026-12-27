@@ -5,12 +5,38 @@ use serde_json::Value;
 use crate::error::CoreError;
 use crate::ids::{CollectionName, DeviceId, OperationId, ProjectId, RecordId};
 
+/// Reserved top-level key used by the change feed to mark soft deletes.
+pub const RESERVED_DELETED_KEY: &str = "_deleted";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Mutation {
     Create { data: Value },
     Update { patch: Value },
     Delete,
+}
+
+impl Mutation {
+    /// Validates payload shape: `data` / `patch` must be JSON objects and must not use the
+    /// reserved `_deleted` key (clients interpret it as a delete marker in the change feed).
+    pub fn validate(&self) -> Result<(), CoreError> {
+        let body = match self {
+            Self::Create { data } => data,
+            Self::Update { patch } => patch,
+            Self::Delete => return Ok(()),
+        };
+        let Some(map) = body.as_object() else {
+            return Err(CoreError::InvalidMutation(
+                "data/patch must be a JSON object",
+            ));
+        };
+        if map.contains_key(RESERVED_DELETED_KEY) {
+            return Err(CoreError::InvalidMutation(
+                "the top-level key `_deleted` is reserved",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -80,6 +106,7 @@ impl OperationEnvelope {
         if self.schema_version == 0 {
             return Err(CoreError::InvalidSchemaVersion(self.schema_version));
         }
+        self.mutation.validate()?;
         Ok(())
     }
 }
@@ -117,6 +144,59 @@ mod tests {
             .and_then(|s| s.transition_to(OperationStatus::Synced));
 
         assert_eq!(s, Ok(OperationStatus::Synced));
+    }
+
+    #[test]
+    fn mutation_validation_rejects_non_objects_and_reserved_key() {
+        assert!(
+            Mutation::Create {
+                data: json!({ "name": "ok" })
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(Mutation::Delete.validate().is_ok());
+        assert!(
+            Mutation::Create {
+                data: json!("not an object")
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Update {
+                patch: json!([1, 2])
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Create {
+                data: json!({ "_deleted": true })
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Update {
+                patch: json!({ "_deleted": false })
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn identifiers_reject_oversized_values() {
+        let long = "x".repeat(crate::ids::MAX_IDENTIFIER_LEN + 1);
+        assert_eq!(
+            RecordId::new(long),
+            Err(CoreError::IdentifierTooLong(
+                "record_id",
+                crate::ids::MAX_IDENTIFIER_LEN
+            ))
+        );
+        assert!(RecordId::new("x".repeat(crate::ids::MAX_IDENTIFIER_LEN)).is_ok());
     }
 
     #[test]

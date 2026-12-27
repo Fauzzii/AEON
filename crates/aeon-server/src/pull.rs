@@ -65,6 +65,16 @@ pub async fn pull_handler(
         .unwrap_or(DEFAULT_PULL_LIMIT)
         .clamp(1, MAX_PULL_LIMIT);
 
+    let after_seq_i64 = i64::try_from(after_seq).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: ErrorCode::CursorExpired,
+                message: "invalid or out-of-range cursor; resync required".to_owned(),
+            }),
+        )
+    })?;
+
     // Fetch limit + 1 rows to determine `has_more` without an extra COUNT query.
     let rows: Vec<(i64, String, String, i64, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT server_sequence, collection, record_id, result_version, payload
@@ -74,7 +84,7 @@ pub async fn pull_handler(
          LIMIT $3",
     )
     .bind(auth.project_id.as_str())
-    .bind(after_seq as i64)
+    .bind(after_seq_i64)
     .bind(i64::from(limit) + 1)
     .fetch_all(&state.pool)
     .await

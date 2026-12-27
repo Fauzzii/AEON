@@ -43,6 +43,7 @@ impl LocalStore {
         if input.schema_version == 0 {
             return Err(CoreError::InvalidSchemaVersion(0).into());
         }
+        input.mutation.validate()?;
 
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -207,6 +208,29 @@ impl LocalStore {
                 }))
             }
         }
+    }
+
+    /// Lists outbox operations with the given status (e.g. `Conflict` or `Rejected`) so
+    /// applications can show the user which local edits lost to the server.
+    pub async fn list_outbox_by_status(
+        &self,
+        status: OperationStatus,
+        limit: i64,
+    ) -> Result<Vec<OutboxEntry>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT client_sequence, operation_id, project_id, device_id, collection, record_id,
+                    mutation_json, base_version, schema_version, status, created_at
+             FROM outbox_operations
+             WHERE status = ?
+             ORDER BY client_sequence ASC
+             LIMIT ?",
+        )
+        .bind(status.as_str())
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await?;
+
+        Self::decode_outbox_rows(rows)
     }
 
     pub async fn list_pending_outbox(&self, limit: i64) -> Result<Vec<OutboxEntry>, StorageError> {

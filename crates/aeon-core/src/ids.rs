@@ -36,6 +36,10 @@ impl fmt::Display for OperationId {
     }
 }
 
+/// Maximum identifier length. Keeps values safely under PostgreSQL btree index row limits so a
+/// single oversized id can never poison a push batch.
+pub const MAX_IDENTIFIER_LEN: usize = 256;
+
 macro_rules! string_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,6 +52,9 @@ macro_rules! string_id {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     return Err(CoreError::EmptyIdentifier($label));
+                }
+                if trimmed.chars().count() > MAX_IDENTIFIER_LEN {
+                    return Err(CoreError::IdentifierTooLong($label, MAX_IDENTIFIER_LEN));
                 }
                 Ok(Self(trimmed.to_owned()))
             }
