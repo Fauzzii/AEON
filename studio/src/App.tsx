@@ -36,14 +36,92 @@ function formatShortTime(isoOrPgText: string): string {
   return match ? match[0] : isoOrPgText.slice(0, 19);
 }
 
-function deterministicSparkline(seed: number): number[] {
-  const bars: number[] = [];
-  let x = (seed * 2654435761) >>> 0;
-  for (let i = 0; i < 10; i++) {
-    x = (x * 1664525 + 1013904223) >>> 0;
-    bars.push(3 + (x % 9));
+function parsePgTimestamp(raw: string): number {
+  const normalized = raw.includes("T") ? raw : raw.replace(" ", "T");
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? Date.now() : ms;
+}
+
+interface ChartBucket {
+  label: string;
+  changes: number;
+  conflicts: number;
+}
+
+function buildReplicationSeries(
+  changes: AdminChangeItem[],
+  conflicts: Array<{ created_at: string }>,
+): ChartBucket[] {
+  const BUCKETS = 8;
+  const timestamps = [
+    ...changes.map((c) => parsePgTimestamp(c.created_at)),
+    ...conflicts.map((c) => parsePgTimestamp(c.created_at)),
+  ];
+
+  if (timestamps.length === 0) {
+    return Array.from({ length: BUCKETS }, (_, i) => ({
+      label: i === BUCKETS - 1 ? "now" : `-${BUCKETS - 1 - i}`,
+      changes: 0,
+      conflicts: 0,
+    }));
   }
-  return bars;
+
+  const minTs = Math.min(...timestamps);
+  const maxTs = Math.max(...timestamps);
+  const span = Math.max(maxTs - minTs, BUCKETS * 1000);
+  const start = maxTs - span;
+  const step = span / BUCKETS;
+
+  const buckets: ChartBucket[] = Array.from({ length: BUCKETS }, (_, i) => {
+    const bucketEnd = new Date(start + step * (i + 1));
+    const hh = String(bucketEnd.getHours()).padStart(2, "0");
+    const mm = String(bucketEnd.getMinutes()).padStart(2, "0");
+    const ss = String(bucketEnd.getSeconds()).padStart(2, "0");
+    return {
+      label: `${hh}:${mm}:${ss}`,
+      changes: 0,
+      conflicts: 0,
+    };
+  });
+
+  for (const c of changes) {
+    const ts = parsePgTimestamp(c.created_at);
+    const idx = Math.min(BUCKETS - 1, Math.max(0, Math.floor((ts - start) / step)));
+    buckets[idx].changes += 1;
+  }
+
+  for (const c of conflicts) {
+    const ts = parsePgTimestamp(c.created_at);
+    const idx = Math.min(BUCKETS - 1, Math.max(0, Math.floor((ts - start) / step)));
+    buckets[idx].conflicts += 1;
+  }
+
+  return buckets;
+}
+
+function buildSteppedSvgPoints(values: number[], maxVal: number, width = 560, height = 116): {
+  line: string;
+  area: string;
+} {
+  const n = values.length;
+  if (n === 0) return { line: "", area: "" };
+  const topPad = 14;
+  const bottomPad = 10;
+  const usableHeight = height - topPad - bottomPad;
+  const stepW = width / n;
+
+  const coords: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const ratio = maxVal > 0 ? values[i] / maxVal : 0;
+    const y = Math.round(height - bottomPad - ratio * usableHeight);
+    const x1 = Math.round(i * stepW);
+    const x2 = Math.round((i + 1) * stepW);
+    coords.push(`${x1},${y}`, `${x2},${y}`);
+  }
+
+  const line = coords.join(" ");
+  const area = `0,${height} ${line} ${width},${height}`;
+  return { line, area };
 }
 
 export function App() {
@@ -121,6 +199,44 @@ export function App() {
     if (!selectedProjectId) return snapshot.changes;
     return snapshot.changes.filter((c) => c.project_id === selectedProjectId);
   }, [snapshot, selectedProjectId]);
+
+  const replicationBuckets = useMemo(() => {
+    const scopedChanges = visibleChanges;
+    const scopedConflicts = (snapshot?.conflicts ?? []).filter(
+      (c) => !selectedProjectId || c.project_id === selectedProjectId,
+    );
+    return buildReplicationSeries(scopedChanges, scopedConflicts);
+  }, [visibleChanges, snapshot, selectedProjectId]);
+
+  const chartSvg = useMemo(() => {
+    const changeVals = replicationBuckets.map((b) => b.changes);
+    const conflictVals = replicationBuckets.map((b) => b.conflicts);
+    const maxVal = Math.max(1, ...changeVals, ...conflictVals);
+    return {
+      changes: buildSteppedSvgPoints(changeVals, maxVal),
+      conflicts: buildSteppedSvgPoints(conflictVals, maxVal),
+      maxVal,
+    };
+  }, [replicationBuckets]);
+
+  const recordVersionHistory = useMemo(() => {
+    const map = new Map<string, number[]>();
+    for (const c of [...visibleChanges].reverse()) {
+      const key = `${c.project_id}/${c.collection}/${c.record_id}`;
+      const list = map.get(key) ?? [];
+      list.push(c.result_version);
+      map.set(key, list.slice(-8));
+    }
+    return map;
+  }, [visibleChanges]);
+
+  const validatedPct = useMemo(() => {
+    const ops = snapshot?.overview.processed_operations ?? 0;
+    const totalConflicts = snapshot?.conflicts.length ?? 0;
+    const total = ops + totalConflicts;
+    if (total === 0) return "100%";
+    return `${Math.round((ops / total) * 100)}%`;
+  }, [snapshot]);
 
   const inspectedChange: AdminChangeItem | null = useMemo(() => {
     if (visibleChanges.length === 0) return null;
@@ -584,11 +700,17 @@ export function App() {
                 <div className="flex items-center gap-4">
                   <span className="inline-flex items-center gap-1.5 text-[12px] text-light-on-surface-muted dark:text-dark-on-surface-muted">
                     <span className="w-2.5 h-2.5 rounded-sm bg-light-status-info dark:bg-dark-status-info" />
-                    <span>Push</span>
+                    <span>Changes ({visibleChanges.length})</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-[12px] text-light-on-surface-muted dark:text-dark-on-surface-muted">
                     <span className="w-2.5 h-2.5 rounded-sm bg-light-chart-pull dark:bg-dark-chart-pull" />
-                    <span>Pull</span>
+                    <span>
+                      Conflicts (
+                      {(snapshot?.conflicts ?? []).filter(
+                        (c) => !selectedProjectId || c.project_id === selectedProjectId,
+                      ).length}
+                      )
+                    </span>
                   </span>
                 </div>
               </div>
@@ -597,7 +719,7 @@ export function App() {
                 <svg
                   viewBox="0 0 560 116"
                   className="w-full h-[116px] overflow-visible"
-                  aria-label="Stepped replication throughput chart"
+                  aria-label="Live replication throughput chart"
                 >
                   <defs>
                     <linearGradient id="pushFill" x1="0" y1="0" x2="0" y2="1">
@@ -645,32 +767,40 @@ export function App() {
                     strokeDasharray="3 3"
                     className="text-light-on-surface-muted dark:text-dark-on-surface-muted"
                   />
-                  <polygon
-                    fill="url(#pushFill)"
-                    points="0,116 0,52 60,52 60,30 130,30 130,44 200,44 200,18 280,18 280,36 350,36 350,22 430,22 430,34 500,34 500,20 560,20 560,116"
-                  />
+                  <polygon fill="url(#pushFill)" points={chartSvg.changes.area} />
                   <polyline
                     fill="none"
                     stroke={theme === "dark" ? "#38BDF8" : "#0369A1"}
                     strokeWidth="1.75"
-                    points="0,52 60,52 60,30 130,30 130,44 200,44 200,18 280,18 280,36 350,36 350,22 430,22 430,34 500,34 500,20 560,20"
+                    points={chartSvg.changes.line}
                   />
-                  <polygon
-                    fill="url(#pullFill)"
-                    points="0,116 0,84 60,84 60,72 130,72 130,78 200,78 200,60 280,60 280,70 350,70 350,62 430,62 430,74 500,74 500,64 560,64 560,116"
-                  />
+                  <polygon fill="url(#pullFill)" points={chartSvg.conflicts.area} />
                   <polyline
                     fill="none"
                     stroke={theme === "dark" ? "#A78BFA" : "#7C3AED"}
                     strokeWidth="1.75"
-                    points="0,84 60,84 60,72 130,72 130,78 200,78 200,60 280,60 280,70 350,70 350,62 430,62 430,74 500,74 500,64 560,64"
+                    points={chartSvg.conflicts.line}
                   />
+                  {replicationBuckets.map((b, i) => (
+                    <rect
+                      key={i}
+                      x={i * (560 / replicationBuckets.length)}
+                      y={0}
+                      width={560 / replicationBuckets.length}
+                      height={116}
+                      fill="transparent"
+                    >
+                      <title>
+                        {`${b.label} — Changes: ${b.changes}, Conflicts: ${b.conflicts}`}
+                      </title>
+                    </rect>
+                  ))}
                 </svg>
                 <div className="flex items-center justify-between pt-2 border-t border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-muted dark:text-dark-on-surface-muted tabular-nums">
-                  <span>t-4</span>
-                  <span>t-3</span>
-                  <span>t-2</span>
-                  <span>t-1</span>
+                  <span>{replicationBuckets[0]?.label ?? "—"}</span>
+                  <span>{replicationBuckets[2]?.label ?? "—"}</span>
+                  <span>{replicationBuckets[4]?.label ?? "—"}</span>
+                  <span>{replicationBuckets[6]?.label ?? "—"}</span>
                   <span>{lastUpdated}</span>
                 </div>
               </div>
@@ -686,10 +816,10 @@ export function App() {
                 </div>
                 <div className="px-3 py-2 rounded-xl bg-light-canvas dark:bg-dark-canvas border border-light-border dark:border-dark-border flex items-center justify-between">
                   <span className="text-[11px] font-medium text-light-on-surface-muted dark:text-dark-on-surface-muted">
-                    Validated
+                    Accepted
                   </span>
                   <span className="font-mono text-[12px] font-semibold text-light-status-ready dark:text-dark-status-ready tabular-nums">
-                    100%
+                    {validatedPct}
                   </span>
                 </div>
                 <div className="px-3 py-2 rounded-xl bg-light-canvas dark:bg-dark-canvas border border-light-border dark:border-dark-border flex items-center justify-between">
@@ -871,7 +1001,9 @@ export function App() {
                     ) : (
                       visibleChanges.map((c) => {
                         const isSelected = inspectedChange?.server_sequence === c.server_sequence;
-                        const bars = deterministicSparkline(c.server_sequence);
+                        const recKey = `${c.project_id}/${c.collection}/${c.record_id}`;
+                        const versions = recordVersionHistory.get(recKey) ?? [c.result_version];
+                        const maxVer = Math.max(1, ...versions);
                         return (
                           <tr
                             key={c.server_sequence}
@@ -902,16 +1034,21 @@ export function App() {
                               {formatShortTime(c.created_at)}
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-end gap-[2px] h-4">
-                                {bars.map((h, i) => (
+                              <div
+                                className="inline-flex items-end gap-[2px] h-4"
+                                title={`Version history: ${versions.map((v) => `v${v}`).join(" → ")}`}
+                              >
+                                {versions.map((v, i) => (
                                   <span
                                     key={i}
-                                    className={`w-[2.5px] rounded-full ${
-                                      isSelected
+                                    className={`w-[3px] rounded-full ${
+                                      v === c.result_version
                                         ? "bg-light-primary dark:bg-dark-primary"
                                         : "bg-light-status-ready dark:bg-dark-status-ready"
                                     }`}
-                                    style={{ height: `${Math.max(3, h * 1.4)}px` }}
+                                    style={{
+                                      height: `${Math.max(4, Math.round((v / maxVer) * 16))}px`,
+                                    }}
                                   />
                                 ))}
                               </div>
