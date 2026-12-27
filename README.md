@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.2.0-EA580C?style=flat-square" alt="Release: v0.2.0" />
+  <img src="https://img.shields.io/badge/release-v0.3.0-EA580C?style=flat-square" alt="Release: v0.3.0" />
   <img src="https://img.shields.io/badge/rust-edition%202024-orange?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/server%20db-PostgreSQL%2016-336791?style=flat-square" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/client%20db-SQLite-003B57?style=flat-square" alt="SQLite" />
@@ -124,14 +124,14 @@ With AEON (Local-First):
 |---|---|---|
 | Core & Server | Rust (Edition 2024), Tokio, Axum, Serde, SQLx | Sync engine, protocol, conflict policies, HTTP/WS API, CLI |
 | Server Storage | PostgreSQL 16 | Authoritative records, idempotency table, ordered change feed |
-| Client Storage | SQLite (WAL mode) | Offline local records, durable outbox, opaque cursor store |
-| Client SDK | TypeScript (Node.js `node:sqlite`) | Application integration API (`@aeon/sdk`) |
+| Client Storage | SQLite (WAL mode) & IndexedDB | Offline local records, durable outbox, opaque cursor store |
+| Client SDK | TypeScript (Node.js & Browser) | Application integration API (`@aeon/sdk` & `@aeon/sdk/browser`) |
 | Observability UI | React 19, Vite, Tailwind CSS | **AEON Studio** web dashboard (`@aeon/studio`) |
 | Deployment | Docker & Docker Compose | Single-command self-hosting |
 
 ```text
 AEON/
-├── Cargo.toml                  # Rust workspace manifest (v0.2.0)
+├── Cargo.toml                  # Rust workspace manifest (v0.3.0)
 ├── Dockerfile                  # Multi-stage release image for aeon-server
 ├── docker-compose.yml          # Self-hosted PostgreSQL 16 + aeon-server stack
 ├── .env.example                # Environment variable template
@@ -274,9 +274,15 @@ const pending = client.getPendingCount();
 
 console.log({ item, totalItems: allItems.length, pendingOutbox: pending });
 
-// 3. Synchronize when connectivity is available (e.g. on interval or reconnect)
+// 3. Synchronize when connectivity is available (manual or automatic via WebSocket)
 const report = await client.sync();
 console.log("Sync report:", report);
+
+// Or enable real-time WebSocket auto-sync (triggers sync automatically on changes_available)
+client.startAutoSync({
+  onSync: (r) => console.log("Auto-synced:", r),
+  onError: (err) => console.error("Sync error:", err),
+});
 
 // 4. Handle conflicts explicitly if another device edited the same record
 for (const outcome of report.outcomes) {
@@ -287,6 +293,30 @@ for (const outcome of report.outcomes) {
     // Re-read the latest pulled record and decide whether to retry or notify the user
   }
 }
+```
+
+#### Browser / Web App Usage (`@aeon/sdk/browser`)
+
+For React, Vue, Next.js, or PWA apps running in the browser, import `AeonBrowserClient` backed by **IndexedDB** with built-in WebSocket auto-sync:
+
+```ts
+import { AeonBrowserClient } from "@aeon/sdk/browser";
+
+const browserClient = new AeonBrowserClient({
+  dbName: "my_pos_app",
+  serverUrl: "http://127.0.0.1:8080",
+  projectId: "proj_019b...",
+  deviceId: "web_browser_01",
+  token: "aeon_your_token",
+});
+
+// Works offline in IndexedDB
+await browserClient.create("inventory_items", "sku_1", { name: "Scanner", qty: 5 });
+
+// Automatically pulls remote changes whenever another device pushes
+browserClient.startAutoSync({
+  onSync: (report) => console.log("Synced:", report),
+});
 ```
 
 ### 3. Modeling Different Domains
@@ -350,7 +380,7 @@ curl "http://127.0.0.1:8080/v1/sync/pull?cursor=&limit=100" \
 - **Overview:** Server status, total projects, active records, committed changes, and live activity feed.
 - **Projects:** Searchable project list with record counts and change volume.
 - **Change Feed & Payload Inspector:** Inspect every committed `server_sequence`, `operation_id`, version, and syntax-highlighted JSON payload with one-click copy.
-- **Conflicts:** Dedicated view for tracking conflict events.
+- **Conflicts:** Interactive conflict resolution control plane—inspect side-by-side Client Mutation vs. Server State JSON diffs and resolve conflicts directly with **Keep Server** or **Force Client**.
 - **Settings:** Configure `aeon-server` URL, auto-refresh interval, and light/dark theme.
 
 Start AEON Studio:
@@ -422,10 +452,12 @@ Reproduce offline writes, convergence, and `STALE_BASE_VERSION` conflict detecti
 | `/ready` | `GET` | None | Readiness probe verifying PostgreSQL connectivity |
 | `/v1/sync/push` | `POST` | Bearer + Device ID | Submit batched client operations (idempotent, version-checked) |
 | `/v1/sync/pull` | `GET` | Bearer + Device ID | Fetch ordered changes after an opaque cursor (`?cursor=&limit=`) |
-| `/v1/sync/ws` | `GET` (WS) | Bearer + Device ID | Project-scoped WebSocket stream for real-time change hints |
-| `/v1/admin/overview` | `GET` | Admin / Local | Server-wide metrics for AEON Studio |
-| `/v1/admin/projects` | `GET` | Admin / Local | Registered projects with record and change summaries |
-| `/v1/admin/changes` | `GET` | Admin / Local | Recent committed change-log entries and JSON payloads |
+| `/v1/sync/ws` | `GET` (WS) | Bearer or `?token=` | Project-scoped WebSocket stream for real-time change hints |
+| `/v1/admin/overview` | `GET` | `ADMIN_TOKEN` (optional) | Server-wide metrics including open conflict count for AEON Studio |
+| `/v1/admin/projects` | `GET` | `ADMIN_TOKEN` (optional) | Registered projects with record and change summaries |
+| `/v1/admin/changes` | `GET` | `ADMIN_TOKEN` (optional) | Recent committed change-log entries and JSON payloads |
+| `/v1/admin/conflicts` | `GET` | `ADMIN_TOKEN` (optional) | List persisted conflict events (`?status=open\|resolved\|all`) |
+| `/v1/admin/conflicts/{id}/resolve` | `POST` | `ADMIN_TOKEN` (optional) | Resolve an open conflict (`keep_server` or `force_client`) |
 
 ### Push Outcome Statuses
 
@@ -449,6 +481,7 @@ Reproduce offline writes, convergence, and `STALE_BASE_VERSION` conflict detecti
 |---|---|---|---|
 | `DATABASE_URL` | Yes | — | PostgreSQL connection string (e.g. `postgres://aeon:changeme@localhost:5432/aeon`) |
 | `BIND_ADDR` | No | `127.0.0.1:8080` | Server listen address (`0.0.0.0:8080` inside Docker) |
+| `ADMIN_TOKEN` | No | — | Optional Bearer token required for all `/v1/admin/*` endpoints (recommended in production) |
 | `RUST_LOG` | No | `info` | Tracing filter (`info`, `debug`, `aeon_server=debug`) |
 | `POSTGRES_USER` | Docker | `aeon` | PostgreSQL username for `docker-compose.yml` |
 | `POSTGRES_PASSWORD` | Docker | `changeme` | PostgreSQL password for `docker-compose.yml` |
@@ -486,8 +519,8 @@ pnpm --dir studio build
 ## Roadmap
 
 - **`v0.1.0` (Complete):** Core Rust sync engine, Axum/PostgreSQL server, atomic SQLite outbox/cursor, Node.js TypeScript SDK, two-client offline inventory demo, Docker Compose, and CI.
-- **`v0.2.0` (Current Release):** Full rebrand to **AEON**, Operator CLI (`aeon-cli`), extracted conflict policy crate (`aeon-conflict`), native `reqwest` HTTP sync transport, project-scoped WebSocket change hints (`/v1/sync/ws`), admin observability API + CORS, and **AEON Studio** dashboard.
-- **`v0.3.0` (Planned):** Browser SDK adapter (IndexedDB / SQLite WASM) with WebSocket auto-sync, interactive conflict resolution UI in AEON Studio, selective sync (per-branch/channel partitioning), per-device token revocation, and admin endpoint authentication.
+- **`v0.2.0` (Complete):** Full rebrand to **AEON**, Operator CLI (`aeon-cli`), extracted conflict policy crate (`aeon-conflict`), native `reqwest` HTTP sync transport, project-scoped WebSocket change hints (`/v1/sync/ws`), admin observability API + CORS, and **AEON Studio** dashboard.
+- **`v0.3.0` (Current Release):** Browser SDK adapter (`@aeon/sdk/browser` with IndexedDB), WebSocket auto-sync with exponential reconnect backoff (`startAutoSync()`), persisted PostgreSQL `conflict_events` + resolution API (`/v1/admin/conflicts/{id}/resolve`), interactive Conflict Resolution UI in **AEON Studio** (**Keep Server** / **Force Client**), and `ADMIN_TOKEN` protection for admin endpoints.
 
 ---
 
