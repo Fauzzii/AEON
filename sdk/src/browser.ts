@@ -1,0 +1,547 @@
+import { WsAutoSyncController } from "./realtime.js";
+import type {
+    AeonBrowserClientOptions,
+    AsyncStorageAdapter,
+    AutoSyncOptions,
+    ChangeRecord,
+    JsonObject,
+    LocalRecord,
+    Mutation,
+    OperationEnvelope,
+    PullResponse,
+    PushResponse,
+    StoredOutboxEntry,
+    SyncReport,
+} from "./types.js";
+
+const PROTOCOL_VERSION = "0.1";
+const CURSOR_KEY = "last_cursor";
+
+function generateUuidV7(): string {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    const now = BigInt(Date.now());
+    bytes[0] = Number((now >> 40n) & 0xffn);
+    bytes[1] = Number((now >> 32n) & 0xffn);
+    bytes[2] = Number((now >> 24n) & 0xffn);
+    bytes[3] = Number((now >> 16n) & 0xffn);
+    bytes[4] = Number((now >> 8n) & 0xffn);
+    bytes[5] = Number(now & 0xffn);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function recordKey(collection: string, recordId: string): string {
+    return `${collection}\u0000${recordId}`;
+}
+
+export class MemoryStorageAdapter implements AsyncStorageAdapter {
+    private readonly records = new Map<string, LocalRecord>();
+    private readonly outbox: StoredOutboxEntry[] = [];
+    private nextSeq = 1;
+    private cursor: string | null = null;
+
+    async getRecord<T = JsonObject>(
+        collection: string,
+        recordId: string,
+    ): Promise<LocalRecord<T> | null> {
+        const rec = this.records.get(recordKey(collection, recordId));
+        return rec ? ({ ...rec, data: structuredClone(rec.data) } as LocalRecord<T>) : null;
+    }
+
+    async listRecords<T = JsonObject>(collection: string): Promise<LocalRecord<T>[]> {
+        const out: LocalRecord<T>[] = [];
+        for (const rec of this.records.values()) {
+            if (rec.collection === collection && rec.deletedAt === null) {
+                out.push({ ...rec, data: structuredClone(rec.data) } as LocalRecord<T>);
+            }
+        }
+        return out.sort((a, b) => a.recordId.localeCompare(b.recordId));
+    }
+
+    async applyLocalWrite(
+        record: LocalRecord,
+        outbox: Omit<StoredOutboxEntry, "clientSequence">,
+    ): Promise<StoredOutboxEntry> {
+        this.records.set(recordKey(record.collection, record.recordId), {
+            ...record,
+            data: structuredClone(record.data),
+        });
+        const entry: StoredOutboxEntry = {
+            ...outbox,
+            clientSequence: this.nextSeq++,
+        };
+        this.outbox.push(entry);
+        return entry;
+    }
+
+    async listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]> {
+        return this.outbox.filter((o) => o.status === "pending").slice(0, limit);
+    }
+
+    async markOutboxStatus(
+        operationId: string,
+        status: StoredOutboxEntry["status"],
+        acceptedVersion?: { collection: string; recordId: string; version: number },
+    ): Promise<void> {
+        const entry = this.outbox.find((o) => o.operationId === operationId);
+        if (entry) entry.status = status;
+        if (acceptedVersion) {
+            const key = recordKey(acceptedVersion.collection, acceptedVersion.recordId);
+            const rec = this.records.get(key);
+            if (rec) rec.version = acceptedVersion.version;
+        }
+    }
+
+    async getCursor(): Promise<string | null> {
+        return this.cursor;
+    }
+
+    async applyPullPage(changes: ChangeRecord[], nextCursor: string): Promise<void> {
+        const now = new Date().toISOString();
+        for (const change of changes) {
+            const key = recordKey(change.collection, change.record_id);
+            const isDeleted = change.payload._deleted === true;
+            this.records.set(key, {
+                collection: change.collection,
+                recordId: change.record_id,
+                version: change.result_version,
+                data: isDeleted ? {} : structuredClone(change.payload),
+                deletedAt: isDeleted ? now : null,
+                updatedAt: now,
+            });
+        }
+        this.cursor = nextCursor;
+    }
+
+    async close(): Promise<void> {}
+}
+
+export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
+    private dbPromise: Promise<IDBDatabase> | null = null;
+
+    constructor(private readonly dbName: string) {}
+
+    private openDb(): Promise<IDBDatabase> {
+        if (this.dbPromise) return this.dbPromise;
+        this.dbPromise = new Promise((resolve, reject) => {
+            const req = globalThis.indexedDB.open(this.dbName, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains("local_records")) {
+                    db.createObjectStore("local_records", { keyPath: ["collection", "recordId"] });
+                }
+                if (!db.objectStoreNames.contains("outbox_operations")) {
+                    const store = db.createObjectStore("outbox_operations", {
+                        keyPath: "clientSequence",
+                        autoIncrement: true,
+                    });
+                    store.createIndex("by_operation_id", "operationId", { unique: true });
+                }
+                if (!db.objectStoreNames.contains("sync_state")) {
+                    db.createObjectStore("sync_state", { keyPath: "key" });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        return this.dbPromise;
+    }
+
+    async getRecord<T = JsonObject>(
+        collection: string,
+        recordId: string,
+    ): Promise<LocalRecord<T> | null> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("local_records", "readonly");
+            const req = tx.objectStore("local_records").get([collection, recordId]);
+            req.onsuccess = () => resolve((req.result as LocalRecord<T> | undefined) ?? null);
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async listRecords<T = JsonObject>(collection: string): Promise<LocalRecord<T>[]> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("local_records", "readonly");
+            const req = tx.objectStore("local_records").getAll();
+            req.onsuccess = () => {
+                const all = (req.result as LocalRecord<T>[]) ?? [];
+                resolve(
+                    all
+                        .filter((r) => r.collection === collection && r.deletedAt === null)
+                        .sort((a, b) => a.recordId.localeCompare(b.recordId)),
+                );
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async applyLocalWrite(
+        record: LocalRecord,
+        outbox: Omit<StoredOutboxEntry, "clientSequence">,
+    ): Promise<StoredOutboxEntry> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(["local_records", "outbox_operations"], "readwrite");
+            tx.objectStore("local_records").put(record);
+            const addReq = tx.objectStore("outbox_operations").add(outbox);
+            let seq = 0;
+            addReq.onsuccess = () => {
+                seq = Number(addReq.result);
+            };
+            tx.oncomplete = () => resolve({ ...outbox, clientSequence: seq });
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
+    async listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("outbox_operations", "readonly");
+            const req = tx.objectStore("outbox_operations").getAll();
+            req.onsuccess = () => {
+                const all = (req.result as StoredOutboxEntry[]) ?? [];
+                resolve(
+                    all
+                        .filter((o) => o.status === "pending")
+                        .sort((a, b) => a.clientSequence - b.clientSequence)
+                        .slice(0, limit),
+                );
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async markOutboxStatus(
+        operationId: string,
+        status: StoredOutboxEntry["status"],
+        acceptedVersion?: { collection: string; recordId: string; version: number },
+    ): Promise<void> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const stores = acceptedVersion
+                ? ["outbox_operations", "local_records"]
+                : ["outbox_operations"];
+            const tx = db.transaction(stores, "readwrite");
+            const outboxStore = tx.objectStore("outbox_operations");
+            const idxReq = outboxStore.index("by_operation_id").get(operationId);
+            idxReq.onsuccess = () => {
+                const entry = idxReq.result as StoredOutboxEntry | undefined;
+                if (entry) {
+                    entry.status = status;
+                    outboxStore.put(entry);
+                }
+            };
+            if (acceptedVersion) {
+                const recStore = tx.objectStore("local_records");
+                const recReq = recStore.get([acceptedVersion.collection, acceptedVersion.recordId]);
+                recReq.onsuccess = () => {
+                    const rec = recReq.result as LocalRecord | undefined;
+                    if (rec) {
+                        rec.version = acceptedVersion.version;
+                        recStore.put(rec);
+                    }
+                };
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
+    async getCursor(): Promise<string | null> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("sync_state", "readonly");
+            const req = tx.objectStore("sync_state").get(CURSOR_KEY);
+            req.onsuccess = () => {
+                const row = req.result as { key: string; value: string } | undefined;
+                resolve(row ? row.value : null);
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async applyPullPage(changes: ChangeRecord[], nextCursor: string): Promise<void> {
+        const db = await this.openDb();
+        const now = new Date().toISOString();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(["local_records", "sync_state"], "readwrite");
+            const recStore = tx.objectStore("local_records");
+            for (const change of changes) {
+                const isDeleted = change.payload._deleted === true;
+                recStore.put({
+                    collection: change.collection,
+                    recordId: change.record_id,
+                    version: change.result_version,
+                    data: isDeleted ? {} : change.payload,
+                    deletedAt: isDeleted ? now : null,
+                    updatedAt: now,
+                } satisfies LocalRecord);
+            }
+            tx.objectStore("sync_state").put({ key: CURSOR_KEY, value: nextCursor, updatedAt: now });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
+    async close(): Promise<void> {
+        if (!this.dbPromise) return;
+        const db = await this.dbPromise;
+        db.close();
+        this.dbPromise = null;
+    }
+}
+
+export class AeonBrowserClient {
+    private readonly storage: AsyncStorageAdapter;
+    private readonly serverUrl: string;
+    private readonly projectId: string;
+    private readonly deviceId: string;
+    private readonly token: string;
+    private readonly schemaVersion: number;
+    private autoSync: WsAutoSyncController | null = null;
+
+    constructor(options: AeonBrowserClientOptions) {
+        this.serverUrl = options.serverUrl.replace(/\/+$/, "");
+        this.projectId = options.projectId;
+        this.deviceId = options.deviceId;
+        this.token = options.token;
+        this.schemaVersion = options.schemaVersion ?? 1;
+        this.storage =
+            options.storage ??
+            new IndexedDbStorageAdapter(options.dbName ?? `aeon_${options.projectId}`);
+    }
+
+    async create(collection: string, recordId: string, data: JsonObject): Promise<string> {
+        return this.applyLocalWrite(collection, recordId, { type: "create", data });
+    }
+
+    async update(collection: string, recordId: string, patch: JsonObject): Promise<string> {
+        return this.applyLocalWrite(collection, recordId, { type: "update", patch });
+    }
+
+    async delete(collection: string, recordId: string): Promise<string> {
+        return this.applyLocalWrite(collection, recordId, { type: "delete" });
+    }
+
+    async get<T = JsonObject>(collection: string, recordId: string): Promise<LocalRecord<T> | null> {
+        return this.storage.getRecord<T>(collection, recordId);
+    }
+
+    async list<T = JsonObject>(collection: string): Promise<LocalRecord<T>[]> {
+        return this.storage.listRecords<T>(collection);
+    }
+
+    async getPendingCount(): Promise<number> {
+        const pending = await this.storage.listPendingOutbox(100_000);
+        return pending.length;
+    }
+
+    startAutoSync(options?: AutoSyncOptions): void {
+        if (!this.autoSync) {
+            this.autoSync = new WsAutoSyncController(
+                this.serverUrl,
+                this.token,
+                () => this.sync(),
+                options,
+            );
+        }
+        this.autoSync.start();
+    }
+
+    stopAutoSync(): void {
+        this.autoSync?.stop();
+    }
+
+    async close(): Promise<void> {
+        this.stopAutoSync();
+        await this.storage.close();
+    }
+
+    async sync(batchSize = 200): Promise<SyncReport> {
+        const report: SyncReport = {
+            pushedAccepted: 0,
+            pushedAlreadyAccepted: 0,
+            pushedConflicts: 0,
+            pushedRejected: 0,
+            pulledChanges: 0,
+            outcomes: [],
+        };
+
+        while (true) {
+            const pending = await this.storage.listPendingOutbox(batchSize);
+            if (pending.length === 0) break;
+
+            const envelopes: OperationEnvelope[] = pending.map((p) => ({
+                operation_id: p.operationId,
+                project_id: p.projectId,
+                device_id: p.deviceId,
+                client_sequence: p.clientSequence,
+                collection: p.collection,
+                record_id: p.recordId,
+                mutation: p.mutation,
+                base_version: p.baseVersion,
+                schema_version: p.schemaVersion,
+                created_at: p.createdAt,
+            }));
+
+            const res = await fetch(`${this.serverUrl}/v1/sync/push`, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    authorization: `Bearer ${this.token}`,
+                },
+                body: JSON.stringify({
+                    protocol_version: PROTOCOL_VERSION,
+                    operations: envelopes,
+                }),
+            });
+
+            if (!res.ok) {
+                throw new Error(`Push failed (${res.status}): ${await res.text()}`);
+            }
+
+            const pushRes = (await res.json()) as PushResponse;
+            const byOpId = new Map(pending.map((p) => [p.operationId, p]));
+
+            for (const outcome of pushRes.outcomes) {
+                report.outcomes.push(outcome);
+                const entry = byOpId.get(outcome.operation_id);
+                if (outcome.status === "accepted") {
+                    report.pushedAccepted += 1;
+                    await this.storage.markOutboxStatus(
+                        outcome.operation_id,
+                        "acked",
+                        entry
+                            ? {
+                                  collection: entry.collection,
+                                  recordId: entry.recordId,
+                                  version: outcome.result_version,
+                              }
+                            : undefined,
+                    );
+                } else if (outcome.status === "already_accepted") {
+                    report.pushedAlreadyAccepted += 1;
+                    await this.storage.markOutboxStatus(
+                        outcome.operation_id,
+                        "acked",
+                        entry
+                            ? {
+                                  collection: entry.collection,
+                                  recordId: entry.recordId,
+                                  version: outcome.result_version,
+                              }
+                            : undefined,
+                    );
+                } else if (outcome.status === "conflict") {
+                    report.pushedConflicts += 1;
+                    await this.storage.markOutboxStatus(outcome.operation_id, "conflict");
+                } else {
+                    report.pushedRejected += 1;
+                    await this.storage.markOutboxStatus(outcome.operation_id, "rejected");
+                }
+            }
+        }
+
+        while (true) {
+            const cursor = await this.storage.getCursor();
+            const params = new URLSearchParams({ limit: String(batchSize) });
+            if (cursor) params.set("cursor", cursor);
+
+            const res = await fetch(`${this.serverUrl}/v1/sync/pull?${params.toString()}`, {
+                headers: {
+                    authorization: `Bearer ${this.token}`,
+                },
+            });
+
+            if (!res.ok) {
+                throw new Error(`Pull failed (${res.status}): ${await res.text()}`);
+            }
+
+            const pullRes = (await res.json()) as PullResponse;
+            await this.storage.applyPullPage(pullRes.changes, pullRes.next_cursor);
+            report.pulledChanges += pullRes.changes.length;
+
+            if (!pullRes.has_more) break;
+        }
+
+        return report;
+    }
+
+    private async applyLocalWrite(
+        collection: string,
+        recordId: string,
+        mutation: Mutation,
+    ): Promise<string> {
+        const now = new Date().toISOString();
+        const existing = await this.storage.getRecord(collection, recordId);
+        const baseVersion = existing?.version ?? 0;
+
+        let nextRecord: LocalRecord;
+        if (mutation.type === "create") {
+            nextRecord = {
+                collection,
+                recordId,
+                version: baseVersion,
+                data: mutation.data,
+                deletedAt: null,
+                updatedAt: now,
+            };
+        } else if (mutation.type === "update") {
+            if (!existing || existing.deletedAt !== null) {
+                throw new Error(`Cannot update missing or deleted record ${collection}/${recordId}`);
+            }
+            nextRecord = {
+                ...existing,
+                data: { ...existing.data, ...mutation.patch },
+                updatedAt: now,
+            };
+        } else {
+            if (!existing) {
+                throw new Error(`Cannot delete missing record ${collection}/${recordId}`);
+            }
+            nextRecord = {
+                ...existing,
+                deletedAt: now,
+                updatedAt: now,
+            };
+        }
+
+        const operationId = generateUuidV7();
+        await this.storage.applyLocalWrite(nextRecord, {
+            operationId,
+            projectId: this.projectId,
+            deviceId: this.deviceId,
+            collection,
+            recordId,
+            mutation,
+            baseVersion,
+            schemaVersion: this.schemaVersion,
+            status: "pending",
+            createdAt: now,
+        });
+
+        return operationId;
+    }
+}
+
+export { buildWebSocketUrl, WsAutoSyncController } from "./realtime.js";
+export type {
+    AeonBrowserClientOptions,
+    AsyncStorageAdapter,
+    AutoSyncOptions,
+    ChangeRecord,
+    JsonObject,
+    LocalRecord,
+    Mutation,
+    OperationEnvelope,
+    OperationOutcome,
+    PullResponse,
+    PushResponse,
+    StoredOutboxEntry,
+    SyncReport,
+} from "./types.js";

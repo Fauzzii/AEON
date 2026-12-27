@@ -91,3 +91,53 @@ export interface AeonClientOptions {
     token: string;
     schemaVersion?: number;
 }
+
+export interface AutoSyncOptions {
+    onSync?: (report: SyncReport) => void;
+    onError?: (error: unknown) => void;
+    reconnectBaseMs?: number;
+    reconnectMaxMs?: number;
+    syncOnConnect?: boolean;
+}
+
+export interface StoredOutboxEntry {
+    clientSequence: number;
+    operationId: string;
+    projectId: string;
+    deviceId: string;
+    collection: string;
+    recordId: string;
+    mutation: Mutation;
+    baseVersion: number;
+    schemaVersion: number;
+    status: "pending" | "acked" | "conflict" | "rejected";
+    createdAt: string;
+}
+
+export interface AsyncStorageAdapter {
+    getRecord<T = JsonObject>(collection: string, recordId: string): Promise<LocalRecord<T> | null>;
+    listRecords<T = JsonObject>(collection: string): Promise<LocalRecord<T>[]>;
+    applyLocalWrite(
+        record: LocalRecord,
+        outbox: Omit<StoredOutboxEntry, "clientSequence">,
+    ): Promise<StoredOutboxEntry>;
+    listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]>;
+    markOutboxStatus(
+        operationId: string,
+        status: StoredOutboxEntry["status"],
+        acceptedVersion?: { collection: string; recordId: string; version: number },
+    ): Promise<void>;
+    getCursor(): Promise<string | null>;
+    applyPullPage(changes: ChangeRecord[], nextCursor: string): Promise<void>;
+    close(): Promise<void>;
+}
+
+export interface AeonBrowserClientOptions {
+    dbName?: string;
+    serverUrl: string;
+    projectId: string;
+    deviceId: string;
+    token: string;
+    schemaVersion?: number;
+    storage?: AsyncStorageAdapter;
+}

@@ -1,6 +1,8 @@
 import { getRandomValues } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { WsAutoSyncController } from "./realtime.js";
 import type {
+    AutoSyncOptions,
     ChangeRecord,
     JsonObject,
     LocalRecord,
@@ -39,6 +41,7 @@ export class AeonClient {
     private readonly deviceId: string;
     private readonly token: string;
     private readonly schemaVersion: number;
+    private autoSync: WsAutoSyncController | null = null;
 
     constructor(options: AeonClientOptions) {
         this.serverUrl = options.serverUrl.replace(/\/+$/, "");
@@ -160,6 +163,22 @@ export class AeonClient {
             .prepare(`SELECT COUNT(*) AS cnt FROM outbox_operations WHERE status = 'pending'`)
             .get() as { cnt: number };
         return Number(row.cnt);
+    }
+
+    startAutoSync(options?: AutoSyncOptions): void {
+        if (!this.autoSync) {
+            this.autoSync = new WsAutoSyncController(
+                this.serverUrl,
+                this.token,
+                () => this.sync(),
+                options,
+            );
+        }
+        this.autoSync.start();
+    }
+
+    stopAutoSync(): void {
+        this.autoSync?.stop();
     }
 
     async sync(batchSize = 200): Promise<SyncReport> {
