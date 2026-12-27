@@ -165,6 +165,50 @@ export class AeonClient {
         return Number(row.cnt);
     }
 
+    listConflicts(limit = 100): OperationEnvelope[] {
+        const rows = this.db
+            .prepare(
+                `SELECT client_sequence, operation_id, project_id, device_id, collection, record_id,
+                mutation_json, base_version, schema_version, created_at
+         FROM outbox_operations
+         WHERE status = 'conflict'
+         ORDER BY client_sequence ASC
+         LIMIT ?`,
+            )
+            .all(limit) as Array<{
+                client_sequence: number;
+                operation_id: string;
+                project_id: string;
+                device_id: string;
+                collection: string;
+                record_id: string;
+                mutation_json: string;
+                base_version: number;
+                schema_version: number;
+                created_at: string;
+            }>;
+
+        return rows.map((row) => ({
+            operation_id: row.operation_id,
+            project_id: row.project_id,
+            device_id: row.device_id,
+            client_sequence: Number(row.client_sequence),
+            collection: row.collection,
+            record_id: row.record_id,
+            mutation: JSON.parse(row.mutation_json) as Mutation,
+            base_version: Number(row.base_version),
+            schema_version: Number(row.schema_version),
+            created_at: row.created_at,
+        }));
+    }
+
+    clearConflicts(): number {
+        const res = this.db
+            .prepare(`DELETE FROM outbox_operations WHERE status = 'conflict'`)
+            .run();
+        return Number(res.changes);
+    }
+
     startAutoSync(options?: AutoSyncOptions): void {
         if (!this.autoSync) {
             this.autoSync = new WsAutoSyncController(
@@ -251,10 +295,20 @@ export class AeonClient {
     }
 
     close(): void {
+        this.stopAutoSync();
         this.db.close();
     }
 
     private applyLocalWrite(collection: string, recordId: string, mutation: Mutation): string {
+        if (mutation.type === "create" || mutation.type === "update") {
+            const payload = mutation.type === "create" ? mutation.data : mutation.patch;
+            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                throw new Error("Mutation payload must be a JSON object");
+            }
+            if ("_deleted" in payload) {
+                throw new Error("Top-level key `_deleted` is reserved");
+            }
+        }
         const now = new Date().toISOString();
         const operationId = generateUuidV7();
 
@@ -403,7 +457,7 @@ export class AeonClient {
                         this.db
                             .prepare(
                                 `UPDATE outbox_operations
-                 SET base_version = ?
+                 SET base_version = MAX(base_version, ?)
                  WHERE client_sequence = (
                      SELECT MIN(client_sequence)
                      FROM outbox_operations

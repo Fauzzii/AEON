@@ -270,6 +270,9 @@ test("Node and Browser SDKs recover cleanly and allow new edits after a conflict
         const r1 = await nodeClient.sync();
         assert.equal(r1.pushedConflicts, 1);
         assert.equal(nodeClient.getPendingCount(), 0);
+        assert.equal(nodeClient.listConflicts().length, 1);
+        assert.equal(nodeClient.clearConflicts(), 1);
+        assert.equal(nodeClient.listConflicts().length, 0);
         assert.equal(nodeClient.get<{ quantity: number }>("items", "coffee")?.data.quantity, 100);
         assert.equal(nodeClient.get("items", "coffee")?.version, 5);
 
@@ -279,6 +282,7 @@ test("Node and Browser SDKs recover cleanly and allow new edits after a conflict
         assert.equal(r2.pushedConflicts, 0);
         assert.equal(nodeClient.get<{ quantity: number }>("items", "coffee")?.data.quantity, 95);
         assert.equal(nodeClient.get("items", "coffee")?.version, 6);
+        nodeClient.close();
 
         // 2. Browser AeonBrowserClient
         const browserClient = new AeonBrowserClient({
@@ -289,22 +293,38 @@ test("Node and Browser SDKs recover cleanly and allow new edits after a conflict
             storage: new MemoryStorageAdapter(),
         });
         await browserClient.create("items", "coffee", { name: "Coffee", quantity: 5 });
+        await assert.rejects(
+            () => browserClient.create("items", "coffee", { name: "Dup" }),
+            /Record already exists/,
+        );
+        await assert.rejects(
+            () => browserClient.create("items", "bad", { _deleted: true }),
+            /_deleted/,
+        );
+
         const br1 = await browserClient.sync();
         assert.equal(br1.pushedConflicts, 1);
         assert.equal(await browserClient.getPendingCount(), 0);
+        assert.equal((await browserClient.listConflicts()).length, 1);
+        assert.equal(await browserClient.clearConflicts(), 1);
+        assert.equal((await browserClient.listConflicts()).length, 0);
         assert.equal(
             (await browserClient.get<{ quantity: number }>("items", "coffee"))?.data.quantity,
             100,
         );
 
-        await browserClient.update("items", "coffee", { quantity: 95 });
-        const br2 = await browserClient.sync();
-        assert.equal(br2.pushedAccepted, 1);
-        assert.equal(br2.pushedConflicts, 0);
-        assert.equal(
-            (await browserClient.get<{ quantity: number }>("items", "coffee"))?.data.quantity,
-            95,
+        // Concurrent browser updates must serialize cleanly without losing either patch
+        await Promise.all([
+            browserClient.update("items", "coffee", { quantity: 95 }),
+            browserClient.update("items", "coffee", { note: "serialized" }),
+        ]);
+        const merged = await browserClient.get<{ quantity: number; note: string }>(
+            "items",
+            "coffee",
         );
+        assert.equal(merged?.data.quantity, 95);
+        assert.equal(merged?.data.note, "serialized");
+
         await browserClient.close();
     } finally {
         globalThis.fetch = originalFetch;

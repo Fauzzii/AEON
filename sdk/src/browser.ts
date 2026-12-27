@@ -95,6 +95,27 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
         return this.outbox.filter((o) => o.status === "pending").length;
     }
 
+    async listOutboxByStatus(
+        status: StoredOutboxEntry["status"],
+        limit: number,
+    ): Promise<StoredOutboxEntry[]> {
+        return this.outbox
+            .filter((o) => o.status === status)
+            .slice(0, limit)
+            .map((o) => ({ ...o, mutation: structuredClone(o.mutation) }));
+    }
+
+    async clearOutboxByStatus(status: StoredOutboxEntry["status"]): Promise<number> {
+        let removed = 0;
+        for (let i = this.outbox.length - 1; i >= 0; i--) {
+            if (this.outbox[i].status === status) {
+                this.outbox.splice(i, 1);
+                removed += 1;
+            }
+        }
+        return removed;
+    }
+
     async markOutboxStatus(
         operationId: string,
         status: StoredOutboxEntry["status"],
@@ -294,6 +315,45 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
         });
     }
 
+    async listOutboxByStatus(
+        status: StoredOutboxEntry["status"],
+        limit: number,
+    ): Promise<StoredOutboxEntry[]> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("outbox_operations", "readonly");
+            const req = tx.objectStore("outbox_operations").getAll();
+            req.onsuccess = () => {
+                const all = ((req.result as StoredOutboxEntry[]) ?? []).sort(
+                    (a, b) => a.clientSequence - b.clientSequence,
+                );
+                resolve(all.filter((o) => o.status === status).slice(0, limit));
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async clearOutboxByStatus(status: StoredOutboxEntry["status"]): Promise<number> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("outbox_operations", "readwrite");
+            const store = tx.objectStore("outbox_operations");
+            const req = store.getAll();
+            let removed = 0;
+            req.onsuccess = () => {
+                const all = (req.result as StoredOutboxEntry[]) ?? [];
+                for (const entry of all) {
+                    if (entry.status === status) {
+                        store.delete(entry.clientSequence);
+                        removed += 1;
+                    }
+                }
+            };
+            tx.oncomplete = () => resolve(removed);
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
     async markOutboxStatus(
         operationId: string,
         status: StoredOutboxEntry["status"],
@@ -486,6 +546,14 @@ export class AeonBrowserClient {
         return this.storage.countPendingOutbox();
     }
 
+    async listConflicts(limit = 100): Promise<StoredOutboxEntry[]> {
+        return this.storage.listOutboxByStatus("conflict", limit);
+    }
+
+    async clearConflicts(): Promise<number> {
+        return this.storage.clearOutboxByStatus("conflict");
+    }
+
     startAutoSync(options?: AutoSyncOptions): void {
         if (!this.autoSync) {
             this.autoSync = new WsAutoSyncController(
@@ -648,16 +716,28 @@ export class AeonBrowserClient {
         recordId: string,
         mutation: Mutation,
     ): Promise<string> {
+        if (mutation.type === "create" || mutation.type === "update") {
+            const payload = mutation.type === "create" ? mutation.data : mutation.patch;
+            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                throw new Error("Mutation payload must be a JSON object");
+            }
+            if ("_deleted" in payload) {
+                throw new Error("Top-level key `_deleted` is reserved");
+            }
+        }
         const now = new Date().toISOString();
         const existing = await this.storage.getRecord(collection, recordId);
         const baseVersion = existing?.version ?? 0;
 
         let nextRecord: LocalRecord;
         if (mutation.type === "create") {
+            if (existing && existing.deletedAt === null) {
+                throw new Error(`Record already exists: ${collection}/${recordId}`);
+            }
             nextRecord = {
                 collection,
                 recordId,
-                version: baseVersion,
+                version: existing?.deletedAt ? existing.version : 0,
                 data: mutation.data,
                 deletedAt: null,
                 updatedAt: now,
