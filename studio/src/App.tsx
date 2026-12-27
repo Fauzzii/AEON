@@ -152,7 +152,12 @@ export function App() {
     { id: "overview", label: "Overview", icon: "dashboard" },
     { id: "projects", label: "Projects", icon: "folder_data" },
     { id: "change-feed", label: "Change Feed", icon: "list_alt" },
-    { id: "conflicts", label: "Conflicts", icon: "merge_type", badge: 0 },
+    {
+      id: "conflicts",
+      label: "Conflicts",
+      icon: "merge_type",
+      badge: snapshot?.overview.open_conflicts ?? 0,
+    },
     { id: "settings", label: "Settings", icon: "tune" },
   ];
 
@@ -448,7 +453,14 @@ export function App() {
             />
           )}
 
-          {activeNav === "conflicts" && <ConflictsPage />}
+          {activeNav === "conflicts" && (
+            <ConflictsPage
+              conflicts={snapshot?.conflicts ?? []}
+              serverUrl={serverUrl}
+              adminToken={adminToken}
+              onResolved={loadData}
+            />
+          )}
 
           {activeNav === "settings" && (
             <SettingsPage
