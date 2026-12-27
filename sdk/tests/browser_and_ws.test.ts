@@ -332,6 +332,84 @@ test("Node and Browser SDKs recover cleanly and allow new edits after a conflict
     }
 });
 
+test("large offline batches split under 1.5 MB limit and NUL/oversized records are rejected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aeon-large-batch-"));
+    const originalFetch = globalThis.fetch;
+    const batchSizes: number[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/v1/sync/push")) {
+            const raw = String(init?.body ?? "");
+            const byteLen = Buffer.byteLength(raw);
+            assert.ok(byteLen <= 1_600_000, `batch exceeded byte budget: ${byteLen}`);
+            const body = JSON.parse(raw) as {
+                operations: Array<{ operation_id: string }>;
+            };
+            batchSizes.push(body.operations.length);
+            return new Response(
+                JSON.stringify({
+                    protocol_version: "0.1",
+                    outcomes: body.operations.map((op, i) => ({
+                        status: "accepted",
+                        operation_id: op.operation_id,
+                        server_sequence: i + 1,
+                        result_version: 1,
+                    })),
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+            );
+        }
+        return new Response(
+            JSON.stringify({
+                protocol_version: "0.1",
+                changes: [],
+                next_cursor: "c_large",
+                has_more: false,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+        );
+    }) as typeof fetch;
+
+    try {
+        const client = new AeonClient({
+            dbPath: join(dir, "large.db"),
+            serverUrl: "http://127.0.0.1:8080",
+            projectId: "proj_large",
+            deviceId: "dev_large",
+            token: "tok",
+        });
+
+        // NUL character and oversized single record must fail upfront
+        assert.throws(
+            () => client.create("items", "nul_val", { text: "bad\0value" }),
+            /NUL character/,
+        );
+        assert.throws(
+            () => client.create("items", "nul_key", { "bad\0key": "ok" }),
+            /NUL character/,
+        );
+        assert.throws(
+            () => client.create("items", "huge", { blob: "a".repeat(1_500_001) }),
+            /exceeds/,
+        );
+
+        // 200 records x 12 KB (~2.4 MB total) must split into >= 2 batches and all succeed
+        const payload12k = "x".repeat(12_000);
+        for (let i = 0; i < 200; i++) {
+            client.create("items", `item_${i}`, { blob: payload12k });
+        }
+        const report = await client.sync();
+        assert.equal(report.pushedAccepted, 200);
+        assert.equal(client.getPendingCount(), 0);
+        assert.ok(batchSizes.length >= 2, `expected multiple batches, got ${batchSizes.length}`);
+        client.close();
+    } finally {
+        globalThis.fetch = originalFetch;
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("invalid IDs are rejected upfront and pre-existing bad outbox entries never block valid operations", async () => {
     const dir = mkdtempSync(join(tmpdir(), "aeon-bad-id-"));
     const originalFetch = globalThis.fetch;

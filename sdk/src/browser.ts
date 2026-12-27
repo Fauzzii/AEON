@@ -17,6 +17,8 @@ import type {
 const PROTOCOL_VERSION = "0.1";
 const CURSOR_KEY = "last_cursor";
 const MAX_IDENTIFIER_LEN = 256;
+const MAX_BATCH_BYTES = 1_500_000;
+const utf8Encoder = new TextEncoder();
 
 function isValidId(value: string): boolean {
     return value.length > 0 && value === value.trim() && [...value].length <= MAX_IDENTIFIER_LEN;
@@ -27,6 +29,26 @@ function assertValidId(name: string, value: string): void {
         throw new Error(
             `Invalid ${name}: must be non-empty, trimmed, and at most ${MAX_IDENTIFIER_LEN} characters`,
         );
+    }
+}
+
+function validateMutationPayload(mutation: Mutation): void {
+    if (mutation.type === "delete") return;
+    const payload = mutation.type === "create" ? mutation.data : mutation.patch;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("Mutation payload must be a JSON object");
+    }
+    if ("_deleted" in payload) {
+        throw new Error("Top-level key `_deleted` is reserved");
+    }
+    const serialized = JSON.stringify(payload, (key, value) => {
+        if (key.includes("\0") || (typeof value === "string" && value.includes("\0"))) {
+            throw new Error("NUL character (\\u0000) is not supported");
+        }
+        return value;
+    });
+    if (utf8Encoder.encode(serialized).length > MAX_BATCH_BYTES) {
+        throw new Error(`Mutation payload exceeds ${MAX_BATCH_BYTES} byte limit`);
     }
 }
 
@@ -637,7 +659,7 @@ export class AeonBrowserClient {
             }
             if (pending.length === 0) continue;
 
-            const envelopes: OperationEnvelope[] = pending.map((p) => ({
+            const allEnvelopes: OperationEnvelope[] = pending.map((p) => ({
                 operation_id: p.operationId,
                 project_id: p.projectId,
                 device_id: p.deviceId,
@@ -649,6 +671,15 @@ export class AeonBrowserClient {
                 schema_version: p.schemaVersion,
                 created_at: p.createdAt,
             }));
+
+            let batchBytes = 0;
+            let batchCount = 0;
+            for (const env of allEnvelopes) {
+                batchBytes += utf8Encoder.encode(JSON.stringify(env)).length + 1;
+                if (batchCount > 0 && batchBytes > MAX_BATCH_BYTES) break;
+                batchCount += 1;
+            }
+            const envelopes = allEnvelopes.slice(0, batchCount);
 
             const res = await fetch(`${this.serverUrl}/v1/sync/push`, {
                 method: "POST",
@@ -767,15 +798,7 @@ export class AeonBrowserClient {
     ): Promise<string> {
         assertValidId("collection", collection);
         assertValidId("recordId", recordId);
-        if (mutation.type === "create" || mutation.type === "update") {
-            const payload = mutation.type === "create" ? mutation.data : mutation.patch;
-            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-                throw new Error("Mutation payload must be a JSON object");
-            }
-            if ("_deleted" in payload) {
-                throw new Error("Top-level key `_deleted` is reserved");
-            }
-        }
+        validateMutationPayload(mutation);
         const now = new Date().toISOString();
         const existing = await this.storage.getRecord(collection, recordId);
         const baseVersion = existing?.version ?? 0;
