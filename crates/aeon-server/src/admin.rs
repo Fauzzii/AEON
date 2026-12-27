@@ -100,12 +100,23 @@ pub struct ResolveConflictResponse {
 }
 
 fn verify_admin_token(headers: &HeaderMap) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let Ok(expected) = env::var("ADMIN_TOKEN") else {
-        return Ok(());
-    };
+    let expected = env::var("ADMIN_TOKEN").unwrap_or_default();
     let expected = expected.trim();
     if expected.is_empty() {
-        return Ok(());
+        let allow_insecure = env::var("ALLOW_INSECURE_ADMIN")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        if allow_insecure {
+            return Ok(());
+        }
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ApiError {
+                code: ErrorCode::Unauthenticated,
+                message: "ADMIN_TOKEN is not configured; set ADMIN_TOKEN to access admin endpoints"
+                    .to_owned(),
+            }),
+        ));
     }
 
     let provided = headers
@@ -490,6 +501,22 @@ pub async fn resolve_conflict_handler(
             }))
         }
         ConflictResolutionStrategy::ForceClient => {
+            // Serialize against concurrent sync pushes for this project so change_log sequences
+            // commit strictly in order.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(&project_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(ApiError {
+                            code: ErrorCode::TemporaryUnavailable,
+                            message: "failed to acquire project lock".to_owned(),
+                        }),
+                    )
+                })?;
+
             let mutation: Mutation = serde_json::from_value(client_mutation_val).map_err(|_| {
                 (
                     StatusCode::BAD_REQUEST,

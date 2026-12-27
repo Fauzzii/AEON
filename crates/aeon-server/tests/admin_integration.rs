@@ -16,6 +16,12 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
         .await
         .expect("connect and migrate");
 
+    let admin_secret = format!("adm_{}", Uuid::now_v7());
+    // SAFETY: integration test binary runs a single test function.
+    unsafe {
+        std::env::set_var("ADMIN_TOKEN", &admin_secret);
+    }
+
     let project_id = format!("proj_{}", Uuid::now_v7());
     let token_hash = sha256_hex(format!("tok_{}", Uuid::now_v7()).as_bytes());
     sqlx::query("INSERT INTO projects (project_id, name, api_token_hash) VALUES ($1, $2, $3)")
@@ -26,12 +32,28 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
         .await
         .expect("insert project");
 
+    // 0. Unauthenticated admin request must fail closed with 401
+    let app = build_router(AppState { pool: pool.clone() });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/admin/overview")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot unauth overview");
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let auth_header = format!("Bearer {admin_secret}");
+
     // 1. GET /v1/admin/overview
     let app = build_router(AppState { pool: pool.clone() });
     let resp = app
         .oneshot(
             Request::builder()
                 .uri("/v1/admin/overview")
+                .header("authorization", &auth_header)
                 .body(Body::empty())
                 .expect("req"),
         )
@@ -49,6 +71,7 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
         .oneshot(
             Request::builder()
                 .uri("/v1/admin/projects")
+                .header("authorization", &auth_header)
                 .body(Body::empty())
                 .expect("req"),
         )
@@ -66,6 +89,7 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
         .oneshot(
             Request::builder()
                 .uri("/v1/admin/changes?limit=5")
+                .header("authorization", &auth_header)
                 .body(Body::empty())
                 .expect("req"),
         )
@@ -178,12 +202,29 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
         .expect("push stale");
     assert_eq!(resp.status(), StatusCode::OK);
 
+    // Retrying the exact same stale operation_id must be idempotent (no duplicate conflict_events)
+    let app = build_router(AppState { pool: pool.clone() });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/sync/push")
+                .header("authorization", format!("Bearer {raw_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(stale_body.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("retry stale");
+    assert_eq!(resp.status(), StatusCode::OK);
+
     // GET /v1/admin/conflicts?status=open
     let app = build_router(AppState { pool: pool.clone() });
     let resp = app
         .oneshot(
             Request::builder()
                 .uri("/v1/admin/conflicts?status=open&limit=20")
+                .header("authorization", &auth_header)
                 .body(Body::empty())
                 .expect("req"),
         )
@@ -192,10 +233,16 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.expect("body").to_bytes();
     let conflicts: Vec<Value> = serde_json::from_slice(&body).expect("json");
-    let conflict = conflicts
+    let matching: Vec<&Value> = conflicts
         .iter()
-        .find(|c| c["operation_id"] == stale_op_id)
-        .expect("recorded conflict event");
+        .filter(|c| c["operation_id"] == stale_op_id)
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "retrying stale op must not duplicate conflict_events"
+    );
+    let conflict = matching[0];
     let conflict_id = conflict["conflict_id"].as_i64().expect("conflict_id");
     assert_eq!(conflict["server_version"], 2);
 
@@ -206,6 +253,7 @@ async fn admin_endpoints_return_overview_projects_and_changes_without_token_hash
             Request::builder()
                 .method("POST")
                 .uri(format!("/v1/admin/conflicts/{conflict_id}/resolve"))
+                .header("authorization", &auth_header)
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"strategy":"force_client"}"#))
                 .expect("req"),

@@ -91,6 +91,13 @@ async fn process_single_operation(
 
     let mut tx = pool.begin().await?;
 
+    // Serialize writes per project so concurrent creates cannot overwrite each other
+    // and BIGSERIAL change_log sequences commit in strictly monotonic order.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(auth_project_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+
     // Ensure device row exists within this project scope
     sqlx::query(
         "INSERT INTO devices (project_id, device_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -163,6 +170,11 @@ async fn process_single_operation(
                 .map(|(_, SqlxJson(data), _)| data.clone())
                 .unwrap_or_else(|| json!({}));
             let client_mutation = serde_json::to_value(&op.mutation).unwrap_or(Value::Null);
+            let outcome = OperationOutcome::Conflict {
+                operation_id: op.operation_id,
+                code: ErrorCode::StaleBaseVersion,
+                current_version,
+            };
 
             sqlx::query(
                 "INSERT INTO conflict_events (
@@ -182,12 +194,21 @@ async fn process_single_operation(
             .execute(&mut *tx)
             .await?;
 
+            // Persist conflict outcome for idempotency so retries do not duplicate conflict_events.
+            sqlx::query(
+                "INSERT INTO processed_operations (project_id, operation_id, device_id, payload_hash, outcome_json)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(auth_project_id.as_str())
+            .bind(&op_id_str)
+            .bind(op.device_id.as_str())
+            .bind(&payload_hash)
+            .bind(SqlxJson(&outcome))
+            .execute(&mut *tx)
+            .await?;
+
             tx.commit().await?;
-            return Ok(OperationOutcome::Conflict {
-                operation_id: op.operation_id,
-                code: ErrorCode::StaleBaseVersion,
-                current_version,
-            });
+            return Ok(outcome);
         }
         ConflictDecision::NotFound => {
             tx.rollback().await?;

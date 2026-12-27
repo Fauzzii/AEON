@@ -248,7 +248,7 @@ async fn push_detects_stale_base_version_conflict() {
             1,
         )],
     };
-    let (s, body) = send_push(pool, Some(&token), &stale_req).await;
+    let (s, body) = send_push(pool.clone(), Some(&token), &stale_req).await;
     assert_eq!(s, StatusCode::OK);
     let resp: PushResponse = serde_json::from_slice(&body).expect("parse resp");
     assert_eq!(
@@ -258,6 +258,53 @@ async fn push_detects_stale_base_version_conflict() {
             code: ErrorCode::StaleBaseVersion,
             current_version: 2,
         }
+    );
+}
+
+#[tokio::test]
+async fn concurrent_creates_with_same_id_never_silently_overwrite() {
+    let (pool, project_id, token) = setup_test_project().await;
+
+    let mut handles = Vec::new();
+    for i in 0..20 {
+        let pool = pool.clone();
+        let project_id = project_id.clone();
+        let token = token.clone();
+        handles.push(tokio::spawn(async move {
+            let req = PushRequest {
+                protocol_version: PROTOCOL_VERSION_V0_1.to_owned(),
+                operations: vec![make_op(
+                    OperationId::new(),
+                    &project_id,
+                    &format!("dev_{i}"),
+                    "shared_item",
+                    Mutation::Create {
+                        data: json!({ "winner": i }),
+                    },
+                    0,
+                )],
+            };
+            let (status, body) = send_push(pool, Some(&token), &req).await;
+            assert_eq!(status, StatusCode::OK);
+            let resp: PushResponse = serde_json::from_slice(&body).expect("parse");
+            resp.outcomes[0].clone()
+        }));
+    }
+
+    let mut accepted = 0;
+    let mut conflicts = 0;
+    for handle in handles {
+        match handle.await.expect("join") {
+            OperationOutcome::Accepted { .. } => accepted += 1,
+            OperationOutcome::Conflict { .. } => conflicts += 1,
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    assert_eq!(accepted, 1, "exactly one concurrent create must win");
+    assert_eq!(
+        conflicts, 19,
+        "all other 19 concurrent creates must conflict"
     );
 }
 
