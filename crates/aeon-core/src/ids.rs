@@ -53,6 +53,11 @@ macro_rules! string_id {
                 if trimmed.is_empty() {
                     return Err(CoreError::EmptyIdentifier($label));
                 }
+                if trimmed.contains('\0') {
+                    return Err(CoreError::InvalidMutation(
+                        "identifier must not contain NUL character",
+                    ));
+                }
                 if trimmed.chars().count() > MAX_IDENTIFIER_LEN {
                     return Err(CoreError::IdentifierTooLong($label, MAX_IDENTIFIER_LEN));
                 }

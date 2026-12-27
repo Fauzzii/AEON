@@ -21,7 +21,13 @@ const MAX_IDENTIFIER_LEN = 256;
 const MAX_BATCH_BYTES = 1_500_000;
 
 function isValidId(value: string): boolean {
-    return value.length > 0 && value === value.trim() && [...value].length <= MAX_IDENTIFIER_LEN;
+    return (
+        value.length > 0 &&
+        value === value.trim() &&
+        !value.includes("\0") &&
+        !/\p{Surrogate}/u.test(value) &&
+        [...value].length <= MAX_IDENTIFIER_LEN
+    );
 }
 
 function assertValidId(name: string, value: string): void {
@@ -44,6 +50,9 @@ function validateMutationPayload(mutation: Mutation): void {
     const serialized = JSON.stringify(payload, (key, value) => {
         if (key.includes("\0") || (typeof value === "string" && value.includes("\0"))) {
             throw new Error("NUL character (\\u0000) is not supported");
+        }
+        if (/\p{Surrogate}/u.test(key) || (typeof value === "string" && /\p{Surrogate}/u.test(value))) {
+            throw new Error("Invalid Unicode (lone surrogate)");
         }
         return value;
     });

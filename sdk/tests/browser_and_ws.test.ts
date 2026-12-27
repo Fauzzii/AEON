@@ -393,6 +393,13 @@ test("large offline batches split under 1.5 MB limit and NUL/oversized records a
             () => client.create("items", "huge", { blob: "a".repeat(1_500_001) }),
             /exceeds/,
         );
+        assert.throws(
+            () => client.create("items", "broken_emoji", { note: "ok😀".slice(0, 3) }),
+            /lone surrogate/,
+        );
+        assert.throws(() => client.create("items", "a\0b", { ok: true }), /Invalid recordId/);
+        // Intact emoji must still be accepted
+        client.create("items", "valid_emoji", { note: "ok😀" });
 
         // 200 records x 12 KB (~2.4 MB total) must split into >= 2 batches and all succeed
         const payload12k = "x".repeat(12_000);
@@ -400,7 +407,7 @@ test("large offline batches split under 1.5 MB limit and NUL/oversized records a
             client.create("items", `item_${i}`, { blob: payload12k });
         }
         const report = await client.sync();
-        assert.equal(report.pushedAccepted, 200);
+        assert.equal(report.pushedAccepted, 201);
         assert.equal(client.getPendingCount(), 0);
         assert.ok(batchSizes.length >= 2, `expected multiple batches, got ${batchSizes.length}`);
         client.close();
