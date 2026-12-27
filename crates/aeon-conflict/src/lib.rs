@@ -74,8 +74,14 @@ pub fn evaluate_mutation(
         Mutation::Update { patch } => {
             let Some((ver, existing_data, false)) = current else {
                 return match current {
-                    Some((ver, _, true)) => ConflictDecision::Conflict {
-                        current_version: ver,
+                    Some((ver, existing_data, true)) => match policy {
+                        ConflictPolicy::RejectStale => ConflictDecision::Conflict {
+                            current_version: ver,
+                        },
+                        ConflictPolicy::LastWriteWins => ConflictDecision::Apply {
+                            next_version: ver + 1,
+                            merged_data: Some(merge_json(existing_data.clone(), patch.clone())),
+                        },
                     },
                     _ => ConflictDecision::NotFound,
                 };
@@ -95,8 +101,14 @@ pub fn evaluate_mutation(
         Mutation::Delete => {
             let Some((ver, _, false)) = current else {
                 return match current {
-                    Some((ver, _, true)) => ConflictDecision::Conflict {
-                        current_version: ver,
+                    Some((ver, _, true)) => match policy {
+                        ConflictPolicy::RejectStale => ConflictDecision::Conflict {
+                            current_version: ver,
+                        },
+                        ConflictPolicy::LastWriteWins => ConflictDecision::Apply {
+                            next_version: ver + 1,
+                            merged_data: None,
+                        },
                     },
                     _ => ConflictDecision::NotFound,
                 };
@@ -215,6 +227,22 @@ mod tests {
                 &Mutation::Delete,
             ),
             ConflictDecision::Conflict { current_version: 3 }
+        );
+
+        // LastWriteWins (used by Studio Force Client) revives a soft-deleted record cleanly.
+        assert_eq!(
+            evaluate_mutation(
+                ConflictPolicy::LastWriteWins,
+                Some((3, &existing, true)),
+                0,
+                &Mutation::Update {
+                    patch: json!({ "name": "Revived" }),
+                },
+            ),
+            ConflictDecision::Apply {
+                next_version: 4,
+                merged_data: Some(json!({ "name": "Revived" })),
+            }
         );
     }
 
