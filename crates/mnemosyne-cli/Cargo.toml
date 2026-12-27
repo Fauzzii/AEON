@@ -1,0 +1,17 @@
+[package]
+name = "mnemosyne-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mnemosyne"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+dotenvy.workspace = true
+mnemosyne-server = { path = "../mnemosyne-server" }
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
