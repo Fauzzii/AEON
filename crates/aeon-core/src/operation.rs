@@ -7,6 +7,17 @@ use crate::ids::{CollectionName, DeviceId, OperationId, ProjectId, RecordId};
 
 /// Reserved top-level key used by the change feed to mark soft deletes.
 pub const RESERVED_DELETED_KEY: &str = "_deleted";
+/// Maximum serialized byte size for a single mutation payload (safely under Axum's 2 MB body limit).
+pub const MAX_MUTATION_BYTES: usize = 1_500_000;
+
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || contains_nul(v)),
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -17,8 +28,9 @@ pub enum Mutation {
 }
 
 impl Mutation {
-    /// Validates payload shape: `data` / `patch` must be JSON objects and must not use the
-    /// reserved `_deleted` key (clients interpret it as a delete marker in the change feed).
+    /// Validates payload shape: `data` / `patch` must be JSON objects, must not use the
+    /// reserved `_deleted` key, must not contain NUL bytes (rejected by PostgreSQL JSONB),
+    /// and must fit within `MAX_MUTATION_BYTES`.
     pub fn validate(&self) -> Result<(), CoreError> {
         let body = match self {
             Self::Create { data } => data,
@@ -33,6 +45,16 @@ impl Mutation {
         if map.contains_key(RESERVED_DELETED_KEY) {
             return Err(CoreError::InvalidMutation(
                 "the top-level key `_deleted` is reserved",
+            ));
+        }
+        if contains_nul(body) {
+            return Err(CoreError::InvalidMutation(
+                "NUL character (\\u0000) is not supported",
+            ));
+        }
+        if serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0) > MAX_MUTATION_BYTES {
+            return Err(CoreError::InvalidMutation(
+                "mutation payload exceeds 1.5 MB limit",
             ));
         }
         Ok(())
@@ -180,6 +202,27 @@ mod tests {
         assert!(
             Mutation::Update {
                 patch: json!({ "_deleted": false })
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Create {
+                data: json!({ "text": "hello\0world" })
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Create {
+                data: json!({ "bad\0key": "ok" })
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Mutation::Create {
+                data: json!({ "blob": "a".repeat(MAX_MUTATION_BYTES + 1) })
             }
             .validate()
             .is_err()

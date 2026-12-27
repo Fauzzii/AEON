@@ -9,6 +9,8 @@ use aeon_storage::LocalStore;
 use crate::backoff::RetryPolicy;
 use crate::error::SyncError;
 
+const MAX_PUSH_BATCH_BYTES: usize = 1_500_000;
+
 /// Abstract network transport so the sync engine can be tested deterministically with fault injection or wired to a real HTTP client.
 pub trait SyncTransport: Send + Sync {
     fn push(
@@ -71,9 +73,23 @@ impl<T: SyncTransport> SyncEngine<T> {
                 break;
             }
 
+            let mut operations = Vec::with_capacity(pending.len());
+            let mut batch_bytes = 0_usize;
+            for entry in pending {
+                let op_bytes = serde_json::to_vec(&entry.envelope)
+                    .map(|b| b.len())
+                    .unwrap_or(0)
+                    + 1;
+                if !operations.is_empty() && batch_bytes + op_bytes > MAX_PUSH_BATCH_BYTES {
+                    break;
+                }
+                batch_bytes += op_bytes;
+                operations.push(entry.envelope);
+            }
+
             let req = PushRequest {
                 protocol_version: PROTOCOL_VERSION_V0_1.to_owned(),
-                operations: pending.into_iter().map(|e| e.envelope).collect(),
+                operations,
             };
 
             let (resp, retries) = self.push_with_retry(&req).await?;
