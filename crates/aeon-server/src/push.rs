@@ -165,15 +165,17 @@ async fn process_single_operation(
         &op.mutation,
     ) {
         ConflictDecision::Conflict { current_version } => {
-            let server_data = current
+            let (server_data, server_deleted) = current
                 .as_ref()
-                .map(|(_, SqlxJson(data), _)| data.clone())
-                .unwrap_or_else(|| json!({}));
+                .map(|(_, SqlxJson(data), is_deleted)| (data.clone(), *is_deleted))
+                .unwrap_or_else(|| (json!({}), false));
             let client_mutation = serde_json::to_value(&op.mutation).unwrap_or(Value::Null);
             let outcome = OperationOutcome::Conflict {
                 operation_id: op.operation_id,
                 code: ErrorCode::StaleBaseVersion,
                 current_version,
+                server_data: current.as_ref().map(|(_, SqlxJson(data), _)| data.clone()),
+                server_deleted,
             };
 
             sqlx::query(

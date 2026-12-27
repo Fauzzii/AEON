@@ -257,6 +257,8 @@ async fn push_detects_stale_base_version_conflict() {
             operation_id: stale_op_id,
             code: ErrorCode::StaleBaseVersion,
             current_version: 2,
+            server_data: Some(json!({ "name": "Keyboard", "quantity": 8 })),
+            server_deleted: false,
         }
     );
 }

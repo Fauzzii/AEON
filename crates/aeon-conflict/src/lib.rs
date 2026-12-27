@@ -47,6 +47,21 @@ pub fn evaluate_mutation(
                 };
             }
 
+            if let Some((ver, _, true)) = current {
+                if base_version == 0
+                    || base_version == ver
+                    || policy == ConflictPolicy::LastWriteWins
+                {
+                    return ConflictDecision::Apply {
+                        next_version: ver + 1,
+                        merged_data: Some(data.clone()),
+                    };
+                }
+                return ConflictDecision::Conflict {
+                    current_version: ver,
+                };
+            }
+
             if base_version != 0 && policy == ConflictPolicy::RejectStale {
                 return ConflictDecision::Conflict { current_version: 0 };
             }
@@ -197,6 +212,53 @@ mod tests {
                 next_version: 2,
                 merged_data: None,
             }
+        );
+    }
+
+    #[test]
+    fn recreate_after_soft_delete_increments_version_instead_of_resetting() {
+        let deleted = json!({ "name": "Old" });
+
+        assert_eq!(
+            evaluate_mutation(
+                ConflictPolicy::RejectStale,
+                Some((2, &deleted, true)),
+                2,
+                &Mutation::Create {
+                    data: json!({ "name": "Reborn" }),
+                },
+            ),
+            ConflictDecision::Apply {
+                next_version: 3,
+                merged_data: Some(json!({ "name": "Reborn" })),
+            }
+        );
+
+        assert_eq!(
+            evaluate_mutation(
+                ConflictPolicy::RejectStale,
+                Some((2, &deleted, true)),
+                0,
+                &Mutation::Create {
+                    data: json!({ "name": "RebornZero" }),
+                },
+            ),
+            ConflictDecision::Apply {
+                next_version: 3,
+                merged_data: Some(json!({ "name": "RebornZero" })),
+            }
+        );
+
+        assert_eq!(
+            evaluate_mutation(
+                ConflictPolicy::RejectStale,
+                Some((2, &deleted, true)),
+                1,
+                &Mutation::Create {
+                    data: json!({ "name": "Stale" }),
+                },
+            ),
+            ConflictDecision::Conflict { current_version: 2 }
         );
     }
 }

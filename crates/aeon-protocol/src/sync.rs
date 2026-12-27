@@ -51,6 +51,10 @@ pub enum OperationOutcome {
         operation_id: OperationId,
         code: ErrorCode,
         current_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_data: Option<Value>,
+        #[serde(default)]
+        server_deleted: bool,
     },
     Rejected {
         operation_id: OperationId,
@@ -151,6 +155,8 @@ mod tests {
                     operation_id: OperationId::new(),
                     code: ErrorCode::StaleBaseVersion,
                     current_version: 12,
+                    server_data: None,
+                    server_deleted: false,
                 },
                 OperationOutcome::Rejected {
                     operation_id: OperationId::new(),
