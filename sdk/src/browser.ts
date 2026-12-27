@@ -78,7 +78,26 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
     }
 
     async listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]> {
-        return this.outbox.filter((o) => o.status === "pending").slice(0, limit);
+        const conflicted = new Set(
+            this.outbox
+                .filter((o) => o.status === "conflict")
+                .map((o) => recordKey(o.collection, o.recordId)),
+        );
+        const seen = new Set<string>();
+        const eligible: StoredOutboxEntry[] = [];
+        for (const o of this.outbox) {
+            if (o.status !== "pending") continue;
+            const key = recordKey(o.collection, o.recordId);
+            if (conflicted.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            eligible.push({ ...o });
+            if (eligible.length >= limit) break;
+        }
+        return eligible;
+    }
+
+    async countPendingOutbox(): Promise<number> {
+        return this.outbox.filter((o) => o.status === "pending").length;
     }
 
     async markOutboxStatus(
@@ -91,7 +110,16 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
         if (acceptedVersion) {
             const key = recordKey(acceptedVersion.collection, acceptedVersion.recordId);
             const rec = this.records.get(key);
-            if (rec) rec.version = acceptedVersion.version;
+            if (rec) rec.version = Math.max(rec.version, acceptedVersion.version);
+            const nextPending = this.outbox.find(
+                (o) =>
+                    o.status === "pending" &&
+                    o.collection === acceptedVersion.collection &&
+                    o.recordId === acceptedVersion.recordId,
+            );
+            if (nextPending) {
+                nextPending.baseVersion = acceptedVersion.version;
+            }
         }
     }
 
@@ -101,8 +129,14 @@ export class MemoryStorageAdapter implements AsyncStorageAdapter {
 
     async applyPullPage(changes: ChangeRecord[], nextCursor: string): Promise<void> {
         const now = new Date().toISOString();
+        const pendingKeys = new Set(
+            this.outbox
+                .filter((o) => o.status === "pending")
+                .map((o) => recordKey(o.collection, o.recordId)),
+        );
         for (const change of changes) {
             const key = recordKey(change.collection, change.record_id);
+            if (pendingKeys.has(key)) continue;
             const isDeleted = change.payload._deleted === true;
             this.records.set(key, {
                 collection: change.collection,
@@ -204,13 +238,38 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
             const tx = db.transaction("outbox_operations", "readonly");
             const req = tx.objectStore("outbox_operations").getAll();
             req.onsuccess = () => {
-                const all = (req.result as StoredOutboxEntry[]) ?? [];
-                resolve(
-                    all
-                        .filter((o) => o.status === "pending")
-                        .sort((a, b) => a.clientSequence - b.clientSequence)
-                        .slice(0, limit),
+                const all = ((req.result as StoredOutboxEntry[]) ?? []).sort(
+                    (a, b) => a.clientSequence - b.clientSequence,
                 );
+                const conflicted = new Set(
+                    all
+                        .filter((o) => o.status === "conflict")
+                        .map((o) => recordKey(o.collection, o.recordId)),
+                );
+                const seen = new Set<string>();
+                const eligible: StoredOutboxEntry[] = [];
+                for (const o of all) {
+                    if (o.status !== "pending") continue;
+                    const key = recordKey(o.collection, o.recordId);
+                    if (conflicted.has(key) || seen.has(key)) continue;
+                    seen.add(key);
+                    eligible.push(o);
+                    if (eligible.length >= limit) break;
+                }
+                resolve(eligible);
+            };
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    async countPendingOutbox(): Promise<number> {
+        const db = await this.openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("outbox_operations", "readonly");
+            const req = tx.objectStore("outbox_operations").getAll();
+            req.onsuccess = () => {
+                const all = (req.result as StoredOutboxEntry[]) ?? [];
+                resolve(all.filter((o) => o.status === "pending").length);
             };
             req.onerror = () => reject(req.error);
         });
@@ -228,12 +287,28 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
                 : ["outbox_operations"];
             const tx = db.transaction(stores, "readwrite");
             const outboxStore = tx.objectStore("outbox_operations");
-            const idxReq = outboxStore.index("by_operation_id").get(operationId);
-            idxReq.onsuccess = () => {
-                const entry = idxReq.result as StoredOutboxEntry | undefined;
-                if (entry) {
-                    entry.status = status;
-                    outboxStore.put(entry);
+            const allReq = outboxStore.getAll();
+            allReq.onsuccess = () => {
+                const all = ((allReq.result as StoredOutboxEntry[]) ?? []).sort(
+                    (a, b) => a.clientSequence - b.clientSequence,
+                );
+                const target = all.find((o) => o.operationId === operationId);
+                if (target) {
+                    target.status = status;
+                    outboxStore.put(target);
+                }
+                if (acceptedVersion) {
+                    const nextPending = all.find(
+                        (o) =>
+                            o.operationId !== operationId &&
+                            o.status === "pending" &&
+                            o.collection === acceptedVersion.collection &&
+                            o.recordId === acceptedVersion.recordId,
+                    );
+                    if (nextPending) {
+                        nextPending.baseVersion = acceptedVersion.version;
+                        outboxStore.put(nextPending);
+                    }
                 }
             };
             if (acceptedVersion) {
@@ -242,7 +317,7 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
                 recReq.onsuccess = () => {
                     const rec = recReq.result as LocalRecord | undefined;
                     if (rec) {
-                        rec.version = acceptedVersion.version;
+                        rec.version = Math.max(rec.version, acceptedVersion.version);
                         recStore.put(rec);
                     }
                 };
@@ -269,20 +344,39 @@ export class IndexedDbStorageAdapter implements AsyncStorageAdapter {
         const db = await this.openDb();
         const now = new Date().toISOString();
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(["local_records", "sync_state"], "readwrite");
+            const tx = db.transaction(
+                ["local_records", "outbox_operations", "sync_state"],
+                "readwrite",
+            );
             const recStore = tx.objectStore("local_records");
-            for (const change of changes) {
-                const isDeleted = change.payload._deleted === true;
-                recStore.put({
-                    collection: change.collection,
-                    recordId: change.record_id,
-                    version: change.result_version,
-                    data: isDeleted ? {} : change.payload,
-                    deletedAt: isDeleted ? now : null,
+            const outboxReq = tx.objectStore("outbox_operations").getAll();
+            outboxReq.onsuccess = () => {
+                const allOutbox = (outboxReq.result as StoredOutboxEntry[]) ?? [];
+                const pendingKeys = new Set(
+                    allOutbox
+                        .filter((o) => o.status === "pending")
+                        .map((o) => recordKey(o.collection, o.recordId)),
+                );
+                for (const change of changes) {
+                    if (pendingKeys.has(recordKey(change.collection, change.record_id))) {
+                        continue;
+                    }
+                    const isDeleted = change.payload._deleted === true;
+                    recStore.put({
+                        collection: change.collection,
+                        recordId: change.record_id,
+                        version: change.result_version,
+                        data: isDeleted ? {} : change.payload,
+                        deletedAt: isDeleted ? now : null,
+                        updatedAt: now,
+                    } satisfies LocalRecord);
+                }
+                tx.objectStore("sync_state").put({
+                    key: CURSOR_KEY,
+                    value: nextCursor,
                     updatedAt: now,
-                } satisfies LocalRecord);
-            }
-            tx.objectStore("sync_state").put({ key: CURSOR_KEY, value: nextCursor, updatedAt: now });
+                });
+            };
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error);
         });
@@ -337,8 +431,7 @@ export class AeonBrowserClient {
     }
 
     async getPendingCount(): Promise<number> {
-        const pending = await this.storage.listPendingOutbox(100_000);
-        return pending.length;
+        return this.storage.countPendingOutbox();
     }
 
     startAutoSync(options?: AutoSyncOptions): void {

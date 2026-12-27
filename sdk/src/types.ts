@@ -122,6 +122,7 @@ export interface AsyncStorageAdapter {
         outbox: Omit<StoredOutboxEntry, "clientSequence">,
     ): Promise<StoredOutboxEntry>;
     listPendingOutbox(limit: number): Promise<StoredOutboxEntry[]>;
+    countPendingOutbox(): Promise<number>;
     markOutboxStatus(
         operationId: string,
         status: StoredOutboxEntry["status"],

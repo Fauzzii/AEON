@@ -336,11 +336,25 @@ export class AeonClient {
     private listPendingOutbox(limit: number): OperationEnvelope[] {
         const rows = this.db
             .prepare(
-                `SELECT client_sequence, operation_id, project_id, device_id, collection, record_id,
-                mutation_json, base_version, schema_version, created_at
-         FROM outbox_operations
-         WHERE status = 'pending'
-         ORDER BY client_sequence ASC
+                `SELECT o.client_sequence, o.operation_id, o.project_id, o.device_id, o.collection, o.record_id,
+                o.mutation_json, o.base_version, o.schema_version, o.created_at
+         FROM outbox_operations o
+         WHERE o.status = 'pending'
+           AND o.client_sequence = (
+               SELECT MIN(p.client_sequence)
+               FROM outbox_operations p
+               WHERE p.status = 'pending'
+                 AND p.collection = o.collection
+                 AND p.record_id = o.record_id
+           )
+           AND NOT EXISTS (
+               SELECT 1
+               FROM outbox_operations c
+               WHERE c.status = 'conflict'
+                 AND c.collection = o.collection
+                 AND c.record_id = o.record_id
+           )
+         ORDER BY o.client_sequence ASC
          LIMIT ?`,
             )
             .all(limit) as Array<{
@@ -390,6 +404,22 @@ export class AeonClient {
                  WHERE collection = ? AND record_id = ?`,
                             )
                             .run(outcome.result_version, target.collection, target.record_id);
+
+                        // Rebase next pending op for this record so sequential offline edits
+                        // never self-conflict on a stale base_version.
+                        this.db
+                            .prepare(
+                                `UPDATE outbox_operations
+                 SET base_version = ?
+                 WHERE client_sequence = (
+                     SELECT MIN(client_sequence)
+                     FROM outbox_operations
+                     WHERE status = 'pending'
+                       AND collection = ?
+                       AND record_id = ?
+                 )`,
+                            )
+                            .run(outcome.result_version, target.collection, target.record_id);
                     }
                 } else if (outcome.status === "conflict") {
                     this.db
@@ -420,6 +450,16 @@ export class AeonClient {
         this.db.exec("BEGIN IMMEDIATE");
         try {
             for (const change of changes) {
+                const pendingRow = this.db
+                    .prepare(
+                        `SELECT COUNT(*) AS cnt FROM outbox_operations
+             WHERE status = 'pending' AND collection = ? AND record_id = ?`,
+                    )
+                    .get(change.collection, change.record_id) as { cnt: number };
+                if (Number(pendingRow.cnt) > 0) {
+                    continue;
+                }
+
                 const isDeleted = change.payload._deleted === true;
                 if (isDeleted) {
                     this.db
