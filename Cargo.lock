@@ -999,6 +999,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mnemosyne-conflict"
+version = "0.2.0"
+dependencies = [
+ "mnemosyne-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mnemosyne-core"
 version = "0.2.0"
 dependencies = [
@@ -1029,6 +1038,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "http-body-util",
+ "mnemosyne-conflict",
  "mnemosyne-core",
  "mnemosyne-protocol",
  "serde",

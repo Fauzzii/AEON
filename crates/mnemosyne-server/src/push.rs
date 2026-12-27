@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use mnemosyne_core::{Mutation, OperationEnvelope, ProjectId};
+use mnemosyne_conflict::{ConflictDecision, ConflictPolicy, evaluate_mutation};
+use mnemosyne_core::{OperationEnvelope, ProjectId};
 use mnemosyne_protocol::{
     ErrorCode, OperationOutcome, PROTOCOL_VERSION_V0_1, PushRequest, PushResponse,
 };
@@ -133,112 +134,67 @@ async fn process_single_operation(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (result_version, change_payload) = match &op.mutation {
-        Mutation::Create { data } => {
-            if let Some((ver, _, false)) = current {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Conflict {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::StaleBaseVersion,
-                    current_version: ver as u64,
-                });
-            }
-            if op.base_version != 0 {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Conflict {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::StaleBaseVersion,
-                    current_version: 0,
-                });
-            }
+    let current_ref = current
+        .as_ref()
+        .map(|(ver, SqlxJson(data), is_deleted)| (*ver as u64, data, *is_deleted));
 
-            let next_ver: i64 = 1;
+    let (result_version, change_payload) = match evaluate_mutation(
+        ConflictPolicy::RejectStale,
+        current_ref,
+        op.base_version,
+        &op.mutation,
+    ) {
+        ConflictDecision::Conflict { current_version } => {
+            tx.rollback().await?;
+            return Ok(OperationOutcome::Conflict {
+                operation_id: op.operation_id,
+                code: ErrorCode::StaleBaseVersion,
+                current_version,
+            });
+        }
+        ConflictDecision::NotFound => {
+            tx.rollback().await?;
+            return Ok(OperationOutcome::Rejected {
+                operation_id: op.operation_id,
+                code: ErrorCode::ValidationFailed,
+                retryable: false,
+            });
+        }
+        ConflictDecision::Apply {
+            next_version,
+            merged_data: Some(data),
+        } => {
             sqlx::query(
                 "INSERT INTO server_records (project_id, collection, record_id, version, data, deleted_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, NULL, NOW())
-                 ON CONFLICT (project_id, collection, record_id)
-                 DO UPDATE SET version = EXCLUDED.version, data = EXCLUDED.data, deleted_at = NULL, updated_at = NOW()",
+                VALUES ($1, $2, $3, $4, $5, NULL, NOW())
+                ON CONFLICT (project_id, collection, record_id)
+                DO UPDATE SET version = EXCLUDED.version, data = EXCLUDED.data, deleted_at = NULL, updated_at = NOW()",
             )
             .bind(auth_project_id.as_str())
             .bind(op.collection.as_str())
             .bind(op.record_id.as_str())
-            .bind(next_ver)
-            .bind(SqlxJson(data))
+            .bind(next_version as i64)
+            .bind(SqlxJson(&data))
             .execute(&mut *tx)
             .await?;
-
-            (next_ver as u64, data.clone())
+            (next_version, data)
         }
-        Mutation::Update { patch } => {
-            let Some((ver, SqlxJson(existing_data), false)) = current else {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Rejected {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::ValidationFailed,
-                    retryable: false,
-                });
-            };
-
-            if ver as u64 != op.base_version {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Conflict {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::StaleBaseVersion,
-                    current_version: ver as u64,
-                });
-            }
-
-            let merged = merge_json(existing_data, patch.clone());
-            let next_ver = ver + 1;
-
+        ConflictDecision::Apply {
+            next_version,
+            merged_data: None,
+        } => {
             sqlx::query(
                 "UPDATE server_records
-                 SET version = $4, data = $5, updated_at = NOW()
-                 WHERE project_id = $1 AND collection = $2 AND record_id = $3",
+                SET version = $4, deleted_at = NOW(), updated_at = NOW()
+                WHERE project_id = $1 AND collection = $2 AND record_id = $3",
             )
             .bind(auth_project_id.as_str())
             .bind(op.collection.as_str())
             .bind(op.record_id.as_str())
-            .bind(next_ver)
-            .bind(SqlxJson(&merged))
+            .bind(next_version as i64)
             .execute(&mut *tx)
             .await?;
-
-            (next_ver as u64, merged)
-        }
-        Mutation::Delete => {
-            let Some((ver, _, false)) = current else {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Rejected {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::ValidationFailed,
-                    retryable: false,
-                });
-            };
-
-            if ver as u64 != op.base_version {
-                tx.rollback().await?;
-                return Ok(OperationOutcome::Conflict {
-                    operation_id: op.operation_id,
-                    code: ErrorCode::StaleBaseVersion,
-                    current_version: ver as u64,
-                });
-            }
-
-            let next_ver = ver + 1;
-            sqlx::query(
-                "UPDATE server_records
-                 SET version = $4, deleted_at = NOW(), updated_at = NOW()
-                 WHERE project_id = $1 AND collection = $2 AND record_id = $3",
-            )
-            .bind(auth_project_id.as_str())
-            .bind(op.collection.as_str())
-            .bind(op.record_id.as_str())
-            .bind(next_ver)
-            .execute(&mut *tx)
-            .await?;
-
-            (next_ver as u64, json!({ "_deleted": true }))
+            (next_version, json!({ "_deleted": true }))
         }
     };
 
@@ -308,17 +264,5 @@ fn canonicalize_json(value: Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.into_iter().map(canonicalize_json).collect()),
         other => other,
-    }
-}
-
-fn merge_json(base: Value, patch: Value) -> Value {
-    match (base, patch) {
-        (Value::Object(mut base_map), Value::Object(patch_map)) => {
-            for (k, v) in patch_map {
-                base_map.insert(k, v);
-            }
-            Value::Object(base_map)
-        }
-        (_, other) => other,
     }
 }

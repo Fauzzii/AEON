@@ -6,7 +6,8 @@ members = [
     "crates/mnemosyne-storage",
     "crates/mnemosyne-server",
     "crates/mnemosyne-sync",
-    "crates/mnemosyne-cli",
+    "crates/mnemosyne-cli", 
+    "crates/mnemosyne-conflict",
 ]
 
 [workspace.package]
