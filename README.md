@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.3.0-EA580C?style=flat-square" alt="Release: v0.3.0" />
+  <img src="https://img.shields.io/badge/release-v0.3.1-EA580C?style=flat-square" alt="Release: v0.3.1" />
   <img src="https://img.shields.io/badge/rust-edition%202024-orange?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/server%20db-PostgreSQL%2016-336791?style=flat-square" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/client%20db-SQLite-003B57?style=flat-square" alt="SQLite" />
@@ -105,12 +105,12 @@ With AEON (Local-First):
 1. **Local Write (Offline or Online):**
    Your application writes to `AeonClient` (or `aeon-storage` in Rust). In a single SQLite transaction, AEON updates `local_records` and appends a versioned `OperationEnvelope` (`operation_id`, `collection`, `record_id`, `mutation`, `base_version`) to `outbox_operations`.
 2. **Push (`POST /v1/sync/push`):**
-   When online, the client sends a bounded batch of pending outbox operations to `aeon-server` with `Authorization: Bearer <token>` and `X-Aeon-Device-Id: <device_id>`.
-   Inside a PostgreSQL transaction per operation, the server:
-   - Authenticates the project and device.
-   - Checks `processed_operations` for idempotency (`already_accepted` or `IDEMPOTENCY_KEY_REUSE`).
-   - Evaluates `base_version` against `server_records` via `aeon-conflict`.
-   - Commits the new record version, inserts into `change_log` (assigning a monotonically increasing `server_sequence`), and broadcasts a lightweight change hint to connected WebSocket clients.
+   When online, the client sends at most one pending operation per `(collection, record_id)` per batch to `aeon-server` with `Authorization: Bearer <token>` (rebasing subsequent offline edits onto each accepted `result_version`).
+   Inside a project-serialized PostgreSQL transaction (`pg_advisory_xact_lock`), the server:
+   - Authenticates the project token.
+   - Checks `processed_operations` for idempotency (`already_accepted`, stored `conflict`, or `IDEMPOTENCY_KEY_REUSE`).
+   - Evaluates `base_version` against `server_records` via `aeon-conflict` (`reject_stale`).
+   - Commits the new record version, inserts into `change_log` (assigning a strictly monotonic `server_sequence`), and broadcasts a lightweight change hint to connected WebSocket clients.
 3. **Low-Latency Change Hints (`GET /v1/sync/ws`):**
    Connected devices subscribed to the project's WebSocket endpoint receive a hint whenever new changes commit, signaling them to trigger a pull immediately.
 4. **Pull (`GET /v1/sync/pull`):**
@@ -131,7 +131,7 @@ With AEON (Local-First):
 
 ```text
 AEON/
-├── Cargo.toml                  # Rust workspace manifest (v0.3.0)
+├── Cargo.toml                  # Rust workspace manifest (v0.3.1)
 ├── Dockerfile                  # Multi-stage release image for aeon-server
 ├── docker-compose.yml          # Self-hosted PostgreSQL 16 + aeon-server stack
 ├── .env.example                # Environment variable template
@@ -161,7 +161,7 @@ AEON/
 ### Prerequisites
 
 - **Git**
-- **Rust** (`rustc >= 1.85`, `cargo`)
+- **Rust** (`rustc >= 1.89`, `cargo`)
 - **Docker** & **Docker Compose**
 - **Node.js 22+** & **pnpm** (for the TypeScript SDK, demo, and Studio dashboard)
 
@@ -180,6 +180,7 @@ POSTGRES_USER=aeon
 POSTGRES_PASSWORD=changeme
 POSTGRES_DB=aeon
 DATABASE_URL=postgres://aeon:changeme@localhost:5432/aeon
+ADMIN_TOKEN=change_this_admin_token
 ```
 
 ### 2. Start PostgreSQL and `aeon-server`
@@ -363,7 +364,6 @@ While **Rust** (`aeon-storage` + `aeon-sync`) and **TypeScript/Node.js** (`@aeon
 ```bash
 curl -X POST http://127.0.0.1:8080/v1/sync/push \
   -H "Authorization: Bearer <your_api_token>" \
-  -H "X-Aeon-Device-Id: device_python_01" \
   -H "Content-Type: application/json" \
   -d '{
     "protocol_version": "0.1",
@@ -388,8 +388,7 @@ curl -X POST http://127.0.0.1:8080/v1/sync/push \
 
 ```bash
 curl "http://127.0.0.1:8080/v1/sync/pull?cursor=&limit=100" \
-  -H "Authorization: Bearer <your_api_token>" \
-  -H "X-Aeon-Device-Id: device_python_01"
+  -H "Authorization: Bearer <your_api_token>"
 ```
 
 ---
@@ -435,8 +434,7 @@ pnpm --dir studio preview
 ### Connecting to `aeon-server` & Admin Token
 
 - By default, Studio connects to **`http://127.0.0.1:8080`**. You can point it to any remote `aeon-server` URL using the connection bar at the top or the **Settings** tab.
-- **Local development (no `ADMIN_TOKEN` in `.env`):** Leave the **Admin Token** field empty—Studio connects immediately.
-- **Production (`ADMIN_TOKEN` set in `.env`):** Enter the exact same `ADMIN_TOKEN` value in Studio's **Admin Token** field (sent as `Authorization: Bearer <ADMIN_TOKEN>` to `/v1/admin/*`).
+- **Admin authentication (fail-closed by default):** `/v1/admin/*` endpoints reject requests with `401 Unauthorized` unless `ADMIN_TOKEN` is set in `.env` and entered in Studio's **Admin Token** field (sent as `Authorization: Bearer <ADMIN_TOKEN>`). For local-only development without a token, you must explicitly opt in by setting `ALLOW_INSECURE_ADMIN=true` in `.env`.
 
 ---
 
@@ -496,14 +494,14 @@ Reproduce offline writes, convergence, and `STALE_BASE_VERSION` conflict detecti
 |---|---|---|---|
 | `/health` | `GET` | None | Liveness probe (`{"status":"ok"}`) |
 | `/ready` | `GET` | None | Readiness probe verifying PostgreSQL connectivity |
-| `/v1/sync/push` | `POST` | Bearer + Device ID | Submit batched client operations (idempotent, version-checked) |
-| `/v1/sync/pull` | `GET` | Bearer + Device ID | Fetch ordered changes after an opaque cursor (`?cursor=&limit=`) |
+| `/v1/sync/push` | `POST` | Bearer token | Submit batched client operations (idempotent, version-checked) |
+| `/v1/sync/pull` | `GET` | Bearer token | Fetch ordered changes after an opaque cursor (`?cursor=&limit=`) |
 | `/v1/sync/ws` | `GET` (WS) | Bearer or `?token=` | Project-scoped WebSocket stream for real-time change hints |
-| `/v1/admin/overview` | `GET` | `ADMIN_TOKEN` (optional) | Server-wide metrics including open conflict count for AEON Studio |
-| `/v1/admin/projects` | `GET` | `ADMIN_TOKEN` (optional) | Registered projects with record and change summaries |
-| `/v1/admin/changes` | `GET` | `ADMIN_TOKEN` (optional) | Recent committed change-log entries and JSON payloads |
-| `/v1/admin/conflicts` | `GET` | `ADMIN_TOKEN` (optional) | List persisted conflict events (`?status=open\|resolved\|all`) |
-| `/v1/admin/conflicts/{id}/resolve` | `POST` | `ADMIN_TOKEN` (optional) | Resolve an open conflict (`keep_server` or `force_client`) |
+| `/v1/admin/overview` | `GET` | `ADMIN_TOKEN` (required) | Server-wide metrics including open conflict count for AEON Studio |
+| `/v1/admin/projects` | `GET` | `ADMIN_TOKEN` (required) | Registered projects with record and change summaries |
+| `/v1/admin/changes` | `GET` | `ADMIN_TOKEN` (required) | Recent committed change-log entries and JSON payloads |
+| `/v1/admin/conflicts` | `GET` | `ADMIN_TOKEN` (required) | List persisted conflict events (`?status=open\|resolved\|all`) |
+| `/v1/admin/conflicts/{id}/resolve` | `POST` | `ADMIN_TOKEN` (required) | Resolve an open conflict (`keep_server` or `force_client`) |
 
 ### Push Outcome Statuses
 
@@ -516,8 +514,8 @@ Reproduce offline writes, convergence, and `STALE_BASE_VERSION` conflict detecti
 
 ### Conflict Policies (`aeon-conflict`)
 
-- **`reject_stale` (default):** Rejects any update whose `base_version` does not match the current server version, preventing silent data loss.
-- **`last_write_wins`:** Accepts incoming updates over stale versions when a domain explicitly prefers latest-arrival semantics.
+- **`reject_stale` (enforced on `POST /v1/sync/push`):** Rejects any update whose `base_version` does not match the current server version, preventing silent data loss.
+- **`last_write_wins` (used by `force_client` conflict resolution):** Applies stored client mutations over the latest server state when an operator explicitly chooses **Force Client** in AEON Studio.
 
 ---
 
@@ -527,7 +525,8 @@ Reproduce offline writes, convergence, and `STALE_BASE_VERSION` conflict detecti
 |---|---|---|---|
 | `DATABASE_URL` | Yes | — | PostgreSQL connection string (e.g. `postgres://aeon:changeme@localhost:5432/aeon`) |
 | `BIND_ADDR` | No | `127.0.0.1:8080` | Server listen address (`0.0.0.0:8080` inside Docker) |
-| `ADMIN_TOKEN` | No | — | Optional Bearer token required for all `/v1/admin/*` endpoints (recommended in production) |
+| `ADMIN_TOKEN` | Recommended | — | Bearer token required for all `/v1/admin/*` endpoints (fail-closed by default) |
+| `ALLOW_INSECURE_ADMIN` | No | `false` | Set `true` only for local dev if you explicitly want `/v1/admin/*` without `ADMIN_TOKEN` |
 | `RUST_LOG` | No | `info` | Tracing filter (`info`, `debug`, `aeon_server=debug`) |
 | `POSTGRES_USER` | Docker | `aeon` | PostgreSQL username for `docker-compose.yml` |
 | `POSTGRES_PASSWORD` | Docker | `changeme` | PostgreSQL password for `docker-compose.yml` |
@@ -566,7 +565,7 @@ pnpm --dir studio build
 
 - **`v0.1.0` (Complete):** Core Rust sync engine, Axum/PostgreSQL server, atomic SQLite outbox/cursor, Node.js TypeScript SDK, two-client offline inventory demo, Docker Compose, and CI.
 - **`v0.2.0` (Complete):** Full rebrand to **AEON**, Operator CLI (`aeon-cli`), extracted conflict policy crate (`aeon-conflict`), native `reqwest` HTTP sync transport, project-scoped WebSocket change hints (`/v1/sync/ws`), admin observability API + CORS, and **AEON Studio** dashboard.
-- **`v0.3.0` (Current Release):** Browser SDK adapter (`@aeon/sdk/browser` with IndexedDB), WebSocket auto-sync with exponential reconnect backoff (`startAutoSync()`), persisted PostgreSQL `conflict_events` + resolution API (`/v1/admin/conflicts/{id}/resolve`), interactive Conflict Resolution UI in **AEON Studio** (**Keep Server** / **Force Client**), and `ADMIN_TOKEN` protection for admin endpoints.
+- **`v0.3.1` (Current Release):** Reliability & security hardening—per-record sequential outbox batching and `base_version` rebasing (fixes offline `create` → `update` self-conflicts across Rust, Node, and Browser SDKs), project-scoped `pg_advisory_xact_lock` serialization (eliminates concurrent `create` overwrites and `BIGSERIAL` pull gaps), pull guard for pending local writes, idempotent conflict recording, fail-closed `ADMIN_TOKEN` auth + Docker Compose forwarding, and updated `Dockerfile` (`rust:1-slim`).
 
 ---
 
