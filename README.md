@@ -200,6 +200,16 @@ cargo run -p aeon-server
 docker compose up -d --build
 ```
 
+**Option C — Using Managed PostgreSQL (Supabase, Neon, RDS):**
+
+Skip Docker Postgres and point `DATABASE_URL` in `.env` directly to your PostgreSQL instance (use the Direct or Session Pooler connection string on port `5432`):
+
+```env
+DATABASE_URL=postgres://postgres:<password>@db.<project-ref>.supabase.co:5432/postgres?sslmode=require
+```
+
+Then run `cargo run -p aeon-server`—AEON will automatically run its PostgreSQL migrations on startup.
+
 ### 3. Verify server health
 
 ```bash
@@ -209,6 +219,17 @@ curl http://127.0.0.1:8080/health
 curl http://127.0.0.1:8080/ready
 # {"status":"ready"}
 ```
+
+### 4. Start AEON Studio Dashboard
+
+In a second terminal (while `aeon-server` is running):
+
+```bash
+pnpm --dir studio install
+pnpm --dir studio dev
+```
+
+Open **`http://localhost:5173`** in your browser. Studio connects to `http://127.0.0.1:8080` automatically.
 
 ---
 
@@ -375,22 +396,47 @@ curl "http://127.0.0.1:8080/v1/sync/pull?cursor=&limit=100" \
 
 ## AEON Studio Dashboard
 
-**AEON Studio** is the built-in observability dashboard for inspecting your running sync server in real time:
+**AEON Studio** is the built-in web dashboard for monitoring your running `aeon-server` and resolving conflicts in real time.
 
-- **Overview:** Server status, total projects, active records, committed changes, and live activity feed.
-- **Projects:** Searchable project list with record counts and change volume.
-- **Change Feed & Payload Inspector:** Inspect every committed `server_sequence`, `operation_id`, version, and syntax-highlighted JSON payload with one-click copy.
-- **Conflicts:** Interactive conflict resolution control plane—inspect side-by-side Client Mutation vs. Server State JSON diffs and resolve conflicts directly with **Keep Server** or **Force Client**.
-- **Settings:** Configure `aeon-server` URL, auto-refresh interval, and light/dark theme.
+### Features
 
-Start AEON Studio:
+- **Overview:** Live server health, total projects, active records, committed changes, live time-bucketed **Replication Pipeline** chart (`Changes` vs. `Conflicts`), acceptance rate, and live activity feed.
+- **Projects:** Searchable project list with device counts and record counts.
+- **Change Feed & Payload Inspector:** Inspect every committed `server_sequence`, `operation_id`, version history sparkline, and syntax-highlighted JSON payload with one-click copy.
+- **Conflicts:** Interactive conflict resolution control plane—filter by `all` / `open` / `resolved`, inspect side-by-side **Client Mutation** vs. **Server State** JSON diffs, and resolve conflicts directly with **Keep Server** or **Force Client**.
+- **Settings:** Configure the `aeon-server` URL, optional `ADMIN_TOKEN`, auto-refresh toggle (5s interval), and light/dark theme.
+
+### Running AEON Studio
+
+> Make sure `aeon-server` is already running (`http://127.0.0.1:8080`) before opening Studio.
+
+**Development mode (hot reload):**
 
 ```bash
+# 1. Install dependencies (first time only)
 pnpm --dir studio install
+
+# 2. Start Vite dev server
 pnpm --dir studio dev
 ```
 
-Open **`http://localhost:5173`** in your browser (connects to `http://127.0.0.1:8080` by default).
+Open **`http://localhost:5173`** in your browser.
+
+**Production build & preview:**
+
+```bash
+# Build static assets to studio/dist/
+pnpm --dir studio build
+
+# Preview the production bundle locally
+pnpm --dir studio preview
+```
+
+### Connecting to `aeon-server` & Admin Token
+
+- By default, Studio connects to **`http://127.0.0.1:8080`**. You can point it to any remote `aeon-server` URL using the connection bar at the top or the **Settings** tab.
+- **Local development (no `ADMIN_TOKEN` in `.env`):** Leave the **Admin Token** field empty—Studio connects immediately.
+- **Production (`ADMIN_TOKEN` set in `.env`):** Enter the exact same `ADMIN_TOKEN` value in Studio's **Admin Token** field (sent as `Authorization: Bearer <ADMIN_TOKEN>` to `/v1/admin/*`).
 
 ---
 
