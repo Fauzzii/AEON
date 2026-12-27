@@ -449,6 +449,7 @@ export class AeonBrowserClient {
     private readonly token: string;
     private readonly schemaVersion: number;
     private autoSync: WsAutoSyncController | null = null;
+    private writeQueue: Promise<unknown> = Promise.resolve();
 
     constructor(options: AeonBrowserClientOptions) {
         this.serverUrl = options.serverUrl.replace(/\/+$/, "");
@@ -629,7 +630,20 @@ export class AeonBrowserClient {
         return report;
     }
 
-    private async applyLocalWrite(
+    private applyLocalWrite(
+        collection: string,
+        recordId: string,
+        mutation: Mutation,
+    ): Promise<string> {
+        // Serialize local writes so concurrent read-modify-write cycles cannot overwrite each other.
+        const run = this.writeQueue.then(() =>
+            this.applyLocalWriteUnsafe(collection, recordId, mutation),
+        );
+        this.writeQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    private async applyLocalWriteUnsafe(
         collection: string,
         recordId: string,
         mutation: Mutation,
