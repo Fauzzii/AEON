@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod auth;
 pub mod config;
 pub mod error;
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use tower_http::cors::CorsLayer;
 
 use crate::error::ServerError;
 
@@ -44,6 +46,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ready", get(ready))
         .route("/v1/sync/push", post(push::push_handler))
         .route("/v1/sync/pull", get(pull::pull_handler))
+        .route("/v1/admin/overview", get(admin::overview_handler))
+        .route("/v1/admin/projects", get(admin::projects_handler))
+        .route("/v1/admin/changes", get(admin::changes_handler))
+        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
