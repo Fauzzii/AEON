@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.3.2-EA580C?style=flat-square" alt="Release: v0.3.2" />
+  <img src="https://img.shields.io/badge/release-v0.3.3-EA580C?style=flat-square" alt="Release: v0.3.3" />
   <img src="https://img.shields.io/badge/rust-edition%202024-orange?style=flat-square" alt="Rust Edition 2024" />
   <img src="https://img.shields.io/badge/server%20db-PostgreSQL%2016-336791?style=flat-square" alt="PostgreSQL 16" />
   <img src="https://img.shields.io/badge/client%20db-SQLite-003B57?style=flat-square" alt="SQLite" />
@@ -131,7 +131,7 @@ With AEON (Local-First):
 
 ```text
 AEON/
-├── Cargo.toml                  # Rust workspace manifest (v0.3.2)
+├── Cargo.toml                  # Rust workspace manifest (v0.3.3)
 ├── Dockerfile                  # Multi-stage release image for aeon-server
 ├── docker-compose.yml          # Self-hosted PostgreSQL 16 + aeon-server stack
 ├── .env.example                # Environment variable template
@@ -567,7 +567,8 @@ pnpm --dir studio build
 - **`v0.1.0` (Complete):** Core Rust sync engine, Axum/PostgreSQL server, atomic SQLite outbox/cursor, Node.js TypeScript SDK, two-client offline inventory demo, Docker Compose, and CI.
 - **`v0.2.0` (Complete):** Full rebrand to **AEON**, Operator CLI (`aeon-cli`), extracted conflict policy crate (`aeon-conflict`), native `reqwest` HTTP sync transport, project-scoped WebSocket change hints (`/v1/sync/ws`), admin observability API + CORS, and **AEON Studio** dashboard.
 - **`v0.3.1` (Complete):** Reliability & security hardening—per-record sequential outbox batching and `base_version` rebasing, project-scoped `pg_advisory_xact_lock` serialization, pull guard for pending local writes, idempotent conflict recording, and fail-closed `ADMIN_TOKEN` auth.
-- **`v0.3.2` (Current Release):** Post-conflict recovery (conflict responses include authoritative `server_data`/`server_deleted` to reconcile local records immediately so subsequent edits never get stuck), monotonic version preservation on offline `delete` → `create`, aligned `rust:1-slim-bookworm` Dockerfile, empty default `ADMIN_TOKEN=` in `.env.example`, and explicit project-token scope documentation.
+- **`v0.3.2` (Complete):** Post-conflict recovery (conflict responses include authoritative `server_data`/`server_deleted` to reconcile local records immediately so subsequent edits never get stuck), monotonic version preservation on offline `delete` → `create`, aligned `rust:1-slim-bookworm` Dockerfile, empty default `ADMIN_TOKEN=` in `.env.example`, and explicit project-token scope documentation.
+- **`v0.3.3` (Current Release):** Update/delete against a remotely deleted record now returns a `conflict` (with `server_deleted`) so the device reconciles instead of keeping a stale live record, and Browser SDK local writes are serialized to prevent parallel read-modify-write overwrites.
 
 ---
 
